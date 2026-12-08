@@ -19,6 +19,7 @@ export { WHOLE_RELEASE, KINDS, type Kind } from "./ante";
 export { personaName };
 import chunkWasm from "./chunk.wasm?url";
 import releaseWasm from "./release.wasm?url";
+import collectionWasm from "./collection.wasm?url";
 import directoryWasm from "./directory.wasm?url";
 import commentsWasm from "./comments.wasm?url";
 import identityWasm from "./identity.wasm?url";
@@ -45,6 +46,10 @@ export interface TrackMeta {
   title: string;
   chunks: ChunkRef[];
   fec?: { k: number; m: number; total: number; shard_size: number; original_size: number };
+  /** Waveform: one base64url character (level 0..63) per slice, see `peaksOf` in tags.ts. */
+  peaks?: string;
+  /** The lossless original (e.g. WAV) the MP3 was made from, for download: byte slices in order. */
+  orig?: { chunks: { a: string; n: number }[]; mime: string };
 }
 export interface ReleaseMeta {
   title: string; artist: string; license: string; rights: boolean;
@@ -57,6 +62,8 @@ export interface ReleaseMeta {
   about?: string;
   artist_avatar?: string;
   artist_bio?: string;
+  /** Donation links and crypto addresses, one per line. */
+  artist_support?: string;
   creator?: string;
 }
 export interface Comment { a: string; name: string; track: number; ts: number; text: string; nonce: number; sig: string; cert: Cert }
@@ -464,10 +471,10 @@ export async function loadRelease(instance: string, params: string): Promise<Rel
 }
 
 /** Sign a new state and send it to the release contract. A newer timestamp wins, so it must beat the current one. */
-async function pushState(instance: string, params: string, meta: object, current: number) {
+async function pushState(instance: string, params: string, meta: object, current: number, tag = "ftr1") {
   const me = await requireIdentity(); // must be the release owner
   const meta_json = JSON.stringify({ ...meta, ts: Math.max(Date.now(), current + 1) });
-  const sig = await me.sign(`ftr1|${params}|${meta_json}`);
+  const sig = await me.sign(`${tag}|${params}|${meta_json}`);
   try { await retrying(() => sendDelta(instance, { meta_json, sig, cert: me.cert })); }
   catch (e) {
     // a refused update is never answered: the client only sees a timeout
@@ -507,6 +514,32 @@ export async function takeDownOld(instance: string, params: string) {
 export async function watchRelease(instance: string) {
   await (await api()).subscribe(new SubscribeRequest(fullKey(instance)));
 }
+
+// ---------------------------------------------------------------- collections (see collection/src/lib.rs)
+/** A release (`t` absent) or one of its tracks. */
+export interface CollectionItem { r: string; p: string; t?: number }
+export interface CollectionMeta { title: string; kind: "playlist" | "label"; about?: string; items: CollectionItem[]; ts: number; deleted?: boolean }
+
+/** Publish a playlist or a label owned by the signed-in persona. */
+export async function publishCollection(meta: Omit<CollectionMeta, "ts">) {
+  const me = await requireIdentity();
+  const params = me.pk + hex(crypto.getRandomValues(new Uint8Array(16))) + APP_PATH_HEX;
+  const meta_json = JSON.stringify({ ...meta, ts: Date.now() });
+  const sig = await me.sign(`ftp1|${params}|${meta_json}`);
+  const instance = await retrying(() => putContract(collectionWasm, unhex(params), enc.encode(JSON.stringify({ meta_json, sig, cert: me.cert }))));
+  return { instance, params };
+}
+
+export async function loadCollection(instance: string): Promise<CollectionMeta> {
+  const s = await getJson<{ meta_json: string }>(instance);
+  return { title: "", kind: "playlist", items: [], ...JSON.parse(s.meta_json) };
+}
+
+/** Owner only. `current` is the timestamp of the version being edited. */
+export const updateCollection = (instance: string, params: string, meta: Omit<CollectionMeta, "ts">, current: number) =>
+  pushState(instance, params, meta, current, "ftp1");
+export const deleteCollection = (instance: string, params: string, current: number) =>
+  pushState(instance, params, { deleted: true }, current, "ftp1");
 
 // ---------------------------------------------------------------- directory
 let dirId: Promise<string> | undefined;
@@ -714,6 +747,20 @@ export function splitMp3(file: Uint8Array, target: number): Mp3Piece[] | null {
     i = j;
   }
   return pieces;
+}
+
+/** Decode any audio file the browser can read, resampled to 44.1 kHz. */
+export const decodeAudio = async (file: File) => new OfflineAudioContext(1, 1, 44100).decodeAudioData(await file.arrayBuffer());
+
+/** Encode decoded audio as a 44.1 kHz, 192 kbit/s MPEG-1 Layer III MP3 named after `name`. */
+export async function toMp3(buf: AudioBuffer, name: string): Promise<File> {
+  const { Mp3Encoder } = await import("@breezystack/lamejs"); // loaded only when needed
+  const chans = Math.min(2, buf.numberOfChannels);
+  const pcm = [...Array(chans)].map((_, c) => Int16Array.from(buf.getChannelData(c), (s) => Math.max(-1, Math.min(1, s)) * 0x7fff));
+  const enc = new Mp3Encoder(chans, 44100, 192), out: Uint8Array[] = [];
+  for (let i = 0; i < buf.length; i += 1152 * 64) out.push(enc.encodeBuffer(...(pcm.map((p) => p.subarray(i, i + 1152 * 64)) as [Int16Array, Int16Array?])));
+  out.push(enc.flush());
+  return new File(out as BlobPart[], name.replace(/\.[^.]+$/, "") + ".mp3", { type: "audio/mpeg" });
 }
 
 /** Shrink a cover image to at most 600 px and encode it as JPEG (a few tens of KB). */

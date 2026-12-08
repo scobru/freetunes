@@ -1,12 +1,14 @@
 import "./style.css";
+import { peaksOf, readTags, wavePath } from "./tags";
 import {
   APP_PATH_HEX, blockReleases, createLocalIdentity, deleteRelease, finishSignIn, flushKnown, officialViso, fmtTime, getChunk,
   isRemoved, LICENSES, listRelease, loadComments, loadDirectory, loadRelease, makeCover, onRemoteChange, peekIdentity, personaName, publishRelease,
-  localIdentityKey, postComment, putChunk, removeComment, signOut, takeDownOld, splitMp3, startSignIn, storeGet, storePut, Streamer, updateRelease,
+  localIdentityKey, postComment, putChunk, removeComment, signOut, takeDownOld, splitMp3, toMp3, decodeAudio, startSignIn, storeGet, storePut, Streamer, updateRelease,
   watchRelease, loadReports, reportsFor, sendReport, ReportDeclined, WHOLE_RELEASE,
   FREETUNES_MAINTAINER, FREETUNES_DEFAULT_MODS, isMaintainer, isModerator,
   type ReportsState, type Kind, type ChunkRef, type CommentsState, type Identity, type Mp3Piece, type Release, type TrackMeta, type ReleaseMeta,
-  type DirEntry, encodeFEC,
+  type DirEntry, encodeFEC, publishCollection, loadCollection, updateCollection, deleteCollection,
+  type CollectionItem, type CollectionMeta,
 } from "./lib";
 
 const app = document.getElementById("app")!;
@@ -38,7 +40,7 @@ function route() {
   const h = location.hash;
   const q = new URLSearchParams(location.search);
   if (q.has("viso") || q.has("whoiam")) return signInCallback(q);
-  const here = h === "#/publish" ? "publish" : h === "#/identity" ? "identity" : h === "#/artists" ? "artists" : h === "" || h === "#/" ? "explore" : "";
+  const here = h === "#/publish" ? "publish" : h === "#/identity" ? "identity" : h === "#/artists" ? "artists" : h === "#/library" ? "library" : h.startsWith("#/radio") ? "radio" : h === "" || h === "#/" ? "explore" : "";
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((a) => a.toggleAttribute("aria-current", a.dataset.nav === here));
   window.scrollTo(0, 0);
 
@@ -46,6 +48,11 @@ function route() {
   if (h === "#/identity") return identityPage();
   if (h === "#/admin") return admin();
   if (h === "#/artists") return artistsPage();
+  if (h === "#/library") return libraryPage();
+  const rad = h.match(/^#\/radio(?:\/(follows|[0-9a-f]{64}))?$/);
+  if (rad) return radioPage(rad[1]);
+  const col = h.match(/^#\/c\/([1-9A-HJ-NP-Za-km-z]+)\.([0-9a-f]{96,})$/);
+  if (col) return collectionPage(col[1], col[2]);
   if (h.startsWith("#/search")) {
     const raw = h.slice(8).replace(/^\/?(\?q=)?/, "");
     return searchPage(decodeURIComponent(raw));
@@ -129,8 +136,19 @@ function indexReleaseTracks(instance: string, params: string, meta: ReleaseMeta)
 export interface ArtistProfile {
   avatar?: string;
   bio?: string;
+  /** Donation links and crypto addresses, one per line. */
+  support?: string;
   name?: string;
   updatedAt?: number;
+}
+
+/** Donation lines: http(s) URLs become links, anything else (e.g. "BTC: bc1...") is shown as selectable text. */
+function supportHtml(text?: string): string {
+  const lines = (text ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 10);
+  if (!lines.length) return "";
+  return `<ul class="support">${lines.map((l) => /^https?:\/\/\S+$/i.test(l)
+    ? `<li><a href="${esc(l)}" target="_blank" rel="noopener noreferrer nofollow">${esc(l)}</a></li>`
+    : `<li><code style="user-select:all; word-break:break-all;">${esc(l)}</code></li>`).join("")}</ul>`;
 }
 
 const profileCache = new Map<string, ArtistProfile>();
@@ -954,10 +972,11 @@ async function renderSingleArtist(
   if (artistRows.length > 0) {
     try {
       releaseWithProfile = await loadRelease(artistRows[0][0], artistRows[0][1].params);
-      if (releaseWithProfile.meta.artist_avatar || releaseWithProfile.meta.artist_bio) {
+      if (releaseWithProfile.meta.artist_avatar || releaseWithProfile.meta.artist_bio || releaseWithProfile.meta.artist_support) {
         prof = await saveArtistProfile(pk, artistName, {
           avatar: prof?.avatar || releaseWithProfile.meta.artist_avatar,
           bio: prof?.bio || releaseWithProfile.meta.artist_bio,
+          support: prof?.support || releaseWithProfile.meta.artist_support,
           name: prof?.name || artistName,
         });
       }
@@ -967,6 +986,7 @@ async function renderSingleArtist(
   const name = prof?.name || artistName;
   const avatarAddr = prof?.avatar || artistRows[0]?.[1].cover || artistUnlisted[0]?.cover;
   const bio = prof?.bio || "";
+  const support = prof?.support || "";
   let avatarFile: File | undefined;
   let removeAvatar = false;
 
@@ -991,6 +1011,7 @@ async function renderSingleArtist(
             ${isModerator(pk) && !isMaintainer(pk) ? `<span class="chip" style="background:#00a878; color:#fff; font-weight:700;" title="FreeTunes Moderator">Moderator</span>` : ""}
             ${yours ? `<span class="chip hot">you</span>` : ""}
             ${yours ? `<button type="button" class="btn small" id="edit-profile-btn" style="margin-left:6px;">Edit Profile</button>` : ""}
+            <button type="button" class="btn small" id="follow-btn" style="margin-left:6px;">Follow</button>
           </div>
         </div>
       </div>
@@ -1039,6 +1060,11 @@ async function renderSingleArtist(
           <textarea id="prof-bio" rows="4" maxlength="2000" placeholder="Write about yourself, musical background, influences, social links, location...">${esc(bio)}</textarea>
         </label>
 
+        <label class="field">
+          <span>Support / Donations</span>
+          <textarea id="prof-support" rows="3" maxlength="1000" placeholder="One per line: https://ko-fi.com/you, BTC: bc1..., ETH: 0x...">${esc(support)}</textarea>
+        </label>
+
         <div class="actions">
           <button type="button" class="btn primary" id="prof-save-btn">Save profile</button>
           <button type="button" class="btn" id="prof-cancel-btn">Cancel</button>
@@ -1051,6 +1077,13 @@ async function renderSingleArtist(
       <div class="card bc-artist-bio">
         <h3 class="bc-subhead" style="margin-top:0;">About ${esc(name)}</h3>
         <p>${esc(bio)}</p>
+      </div>
+    ` : ""}
+
+    ${support ? `
+      <div class="card">
+        <h3 class="bc-subhead" style="margin-top:0;">Support ${esc(name)}</h3>
+        ${supportHtml(support)}
       </div>
     ` : ""}
 
@@ -1067,6 +1100,10 @@ async function renderSingleArtist(
   `;
 
   lazyCovers(app);
+  const followKey = `${pk}/${artistName.toLowerCase()}`, followBtn = $<HTMLButtonElement>("#follow-btn");
+  const showFollow = (on: boolean) => (followBtn.textContent = on ? "Following ✓" : "Follow");
+  void getLib().then((l) => showFollow(l.follows.includes(followKey)));
+  followBtn.onclick = () => void saveLib((l) => showFollow(toggle(l.follows, followKey)));
 
   if (yours) {
     const editBtn = $<HTMLButtonElement>("#edit-profile-btn");
@@ -1117,8 +1154,9 @@ async function renderSingleArtist(
 
         const newName = $<HTMLInputElement>("#prof-name").value.trim() || name;
         const newBio = $<HTMLTextAreaElement>("#prof-bio").value.trim();
+        const newSupport = $<HTMLTextAreaElement>("#prof-support").value.trim();
 
-        await saveArtistProfile(pk, newName, { avatar: newAvatarAddr, bio: newBio, name: newName });
+        await saveArtistProfile(pk, newName, { avatar: newAvatarAddr, bio: newBio, support: newSupport, name: newName });
         await addMyArtist(newName);
 
         // Sync to latest release of this artist if available
@@ -1133,6 +1171,7 @@ async function renderSingleArtist(
                 artist: newName,
                 artist_avatar: newAvatarAddr,
                 artist_bio: newBio,
+                artist_support: newSupport || undefined,
               }, rel.meta.ts);
               if (entry && !entry.removed) {
                 msg.textContent = "Updating directory...";
@@ -1155,8 +1194,9 @@ async function renderSingleArtist(
 }
 
 // ---------------- publish / edit ----------------
-type Item = { kind: "old"; title: string; chunks: ChunkRef[]; size: number } | { kind: "new"; title: string; file: File };
-const sizeOf = (it: Item) => (it.kind === "old" ? it.size : it.file.size);
+type Item = { kind: "old"; title: string; chunks: ChunkRef[]; size: number; fec?: TrackMeta["fec"]; orig?: TrackMeta["orig"]; peaks?: string }
+  | { kind: "new"; title: string; file: File; orig?: File; peaks?: string };
+const sizeOf = (it: Item) => (it.kind === "old" ? it.size : it.file.size + (it.orig?.size ?? 0));
 
 async function editPage(instance: string, params: string) {
   app.innerHTML = `<p class="muted">Loading...</p>`;
@@ -1175,7 +1215,7 @@ async function releaseForm(existing?: Release) {
   const me = await peekIdentity();
   const myArtists = me ? await getMyArtists() : [];
   const edit = !!existing, m = existing?.meta;
-  const items: Item[] = (m?.tracks ?? []).map((t) => ({ kind: "old", title: t.title, chunks: t.chunks, size: t.chunks.reduce((n, c) => n + c.n, 0) }));
+  const items: Item[] = (m?.tracks ?? []).map((t) => ({ kind: "old", title: t.title, chunks: t.chunks, fec: t.fec, orig: t.orig, peaks: t.peaks, size: [...t.chunks, ...(t.orig?.chunks ?? [])].reduce((n, c) => n + c.n, 0) }));
   let coverFile: File | undefined, removeCover = false;
   const back = edit ? `#/r/${existing.instance}.${existing.params}` : "#/";
 
@@ -1227,10 +1267,10 @@ async function releaseForm(existing?: Release) {
 
     <div class="card">
       <h2>Tracks</h2>
-      <p class="muted"><small>MP3 files (MPEG-1 Layer III). Up to ${MAX_TRACKS} tracks, ${MAX_TRACK_BYTES / 1048576} MB each.</small></p>
+      <p class="muted"><small>MP3 (MPEG-1 Layer III) or WAV files; WAV is converted to MP3 in your browser. Up to ${MAX_TRACKS} tracks, ${MAX_TRACK_BYTES / 1048576} MB each.</small></p>
       <ol id="tracklist"></ol>
-      <label class="drop" id="drop"><input id="files" type="file" accept=".mp3,audio/mpeg" multiple />
-        <b>Drop MP3 files here</b><br /><small>or click to choose</small></label>
+      <label class="drop" id="drop"><input id="files" type="file" accept=".mp3,audio/mpeg,.wav,audio/wav,audio/x-wav" multiple />
+        <b>Drop MP3 or WAV files here</b><br /><small>or click to choose</small></label>
     </div>
 
     <label class="check"><input id="rights" type="checkbox" />${esc(RIGHTS_TEXT)}</label>
@@ -1278,8 +1318,36 @@ async function releaseForm(existing?: Release) {
   };
   drawTracks();
 
-  const addFiles = (files: File[]) => {
-    files.filter((f) => /\.mp3$/i.test(f.name) || f.type === "audio/mpeg").forEach((f) => items.push({ kind: "new", file: f, title: f.name.replace(/\.[^.]+$/, "") }));
+  const addFiles = async (files: File[]) => {
+    const msg = $("#msg");
+    const added: { item: Item; track?: number }[] = [];
+    for (const f of files) {
+      const mp3 = /\.mp3$/i.test(f.name) || f.type === "audio/mpeg";
+      if (!mp3 && !/\.wav$/i.test(f.name) && !/^audio\/(x-)?wav$/.test(f.type)) continue;
+      msg.textContent = `Reading "${f.name}"...`;
+      const tags = readTags(new Uint8Array(await f.arrayBuffer()));
+      const title = tags.title || f.name.replace(/\.[^.]+$/, "");
+      // Fill empty release fields from the first tagged file.
+      const artistIn = $<HTMLInputElement>("#artist"), titleIn = $<HTMLInputElement>("#title");
+      if (tags.artist && !artistIn.value.trim()) artistIn.value = tags.artist;
+      if (tags.album && !titleIn.value.trim()) titleIn.value = tags.album;
+      if (tags.cover && !coverFile && !m?.cover) {
+        coverFile = new File([tags.cover.data as BlobPart], "cover", { type: tags.cover.mime });
+        $("#prev").innerHTML = `<div class="art loaded"><img class="on" src="${URL.createObjectURL(coverFile)}" alt="" /></div>`;
+      }
+      try {
+        const buf = await decodeAudio(f);
+        const peaks = peaksOf([...Array(buf.numberOfChannels)].map((_, c) => buf.getChannelData(c)));
+        if (!mp3) msg.textContent = `Converting "${f.name}" to MP3...`;
+        added.push({ item: { kind: "new", file: mp3 ? f : await toMp3(buf, f.name), title, peaks, orig: mp3 ? undefined : f }, track: tags.track });
+      } catch (e) {
+        if (mp3) added.push({ item: { kind: "new", file: f, title }, track: tags.track }); // no waveform; splitMp3 still checks it at publish
+        else { msg.textContent = `Could not convert "${f.name}": ${(e as Error).message}`; continue; }
+      }
+      msg.textContent = "";
+    }
+    // Album order from the tags' track numbers; untagged files keep their order at the end.
+    added.sort((a, b) => (a.track ?? 1e9) - (b.track ?? 1e9)).forEach((a) => items.push(a.item));
     drawTracks();
   };
   $<HTMLInputElement>("#files").onchange = (e) => { addFiles(Array.from((e.target as HTMLInputElement).files ?? [])); (e.target as HTMLInputElement).value = ""; };
@@ -1302,7 +1370,7 @@ async function releaseForm(existing?: Release) {
     const fresh = items.filter((t): t is Extract<Item, { kind: "new" }> => t.kind === "new");
     const problem =
       !artist || !title ? "Artist name and release title are required."
-      : !items.length ? "Add at least one MP3 track."
+      : !items.length ? "Add at least one track."
       : items.length > MAX_TRACKS ? `At most ${MAX_TRACKS} tracks.`
       : items.some((t) => !t.title.trim()) ? "Every track needs a title."
       : fresh.some((t) => t.file.size > MAX_TRACK_BYTES) ? `A track is larger than ${MAX_TRACK_BYTES / 1048576} MB.`
@@ -1321,7 +1389,8 @@ async function releaseForm(existing?: Release) {
         prepared.set(t, pieces);
       }
       const coverBytes = coverFile ? await makeCover(coverFile) : undefined;
-      const total = [...prepared.values()].reduce((n, p) => n + p.length, 0) + (coverBytes ? 1 : 0);
+      const origParts = (f?: File) => (f ? Math.ceil(f.size / CHUNK_BYTES) : 0);
+      const total = [...prepared.values()].reduce((n, p) => n + p.length, 0) + fresh.reduce((n, t) => n + origParts(t.orig), 0) + (coverBytes ? 1 : 0);
       let done = 0;
       const tick = () => { bar.value = total ? (++done / total) * 100 : 100; msg.textContent = `Publishing... ${done}/${total}`; };
 
@@ -1329,7 +1398,7 @@ async function releaseForm(existing?: Release) {
       if (coverBytes) tick();
       const tracks: TrackMeta[] = [];
       for (const it of items) {
-        if (it.kind === "old") { tracks.push({ title: it.title.trim(), chunks: it.chunks, fec: (it as any).fec }); continue; }
+        if (it.kind === "old") { tracks.push({ title: it.title.trim(), chunks: it.chunks, fec: it.fec, orig: it.orig, peaks: it.peaks }); continue; }
         const pieces = prepared.get(it)!;
         const chunks: ChunkRef[] = [];
         for (const piece of pieces) { chunks.push({ a: await putChunk(piece.data), ms: piece.ms, n: piece.data.length, is_parity: false }); tick(); }
@@ -1358,7 +1427,16 @@ async function releaseForm(existing?: Release) {
           console.warn("FEC parity generation failed, track will use standard linear chunks:", e);
         }
 
-        tracks.push({ title: it.title.trim(), chunks, fec: fecMeta });
+        let orig: TrackMeta["orig"];
+        if (it.orig) {
+          const bytes = new Uint8Array(await it.orig.arrayBuffer());
+          orig = { chunks: [], mime: it.orig.type || "audio/wav" };
+          for (let o = 0; o < bytes.length; o += CHUNK_BYTES) {
+            const part = bytes.subarray(o, o + CHUNK_BYTES);
+            orig.chunks.push({ a: await putChunk(part), n: part.length }); tick();
+          }
+        }
+        tracks.push({ title: it.title.trim(), chunks, fec: fecMeta, orig, peaks: it.peaks });
       }
       await flushKnown();
       const meId = await peekIdentity();
@@ -1370,6 +1448,7 @@ async function releaseForm(existing?: Release) {
         about: $<HTMLTextAreaElement>("#about").value.trim().slice(0, 2000) || undefined,
         artist_avatar: m?.artist_avatar ?? meProf?.avatar,
         artist_bio: m?.artist_bio ?? meProf?.bio,
+        artist_support: m?.artist_support ?? meProf?.support,
         creator: creatorName || undefined,
       };
       msg.textContent = edit ? "Saving..." : "Publishing the release...";
@@ -1441,7 +1520,8 @@ async function releasePage(instance: string, params: string, track = -1) {
                 <span class="bc-now-title" id="now-title">${esc(initialTrack?.title ?? m.title)}</span>
                 <span class="bc-now-time" id="now-time">0:00 / ${fmtTime(initialTrack ? initialTrack.chunks.reduce((s, c) => s + c.ms, 0) : total)}</span>
               </div>
-              <div class="bc-seeker-wrap">
+              <div class="bc-seeker-wrap" id="seek-wrap">
+                <svg class="wave" viewBox="0 0 200 64" preserveAspectRatio="none" aria-hidden="true"><path class="all" /><path class="done" /></svg>
                 <input type="range" class="bc-seeker" id="bc-seeker" min="0" max="100" value="0" step="0.1" aria-label="Seek track" />
               </div>
               <div id="status" class="bc-status muted"></div>
@@ -1456,7 +1536,10 @@ async function releasePage(instance: string, params: string, track = -1) {
           <span class="chip">${m.tracks.length} track${m.tracks.length === 1 ? "" : "s"}</span>
           <span class="chip">${fmtTime(total)}</span>
           <span class="chip">${new Date(m.ts).toLocaleDateString()}</span>
+          <button type="button" class="chip" id="save-rel">♡ Save</button>
+          <button type="button" class="chip" id="add-label" title="Add this release to one of your labels">+ Label</button>
         </div>
+        <div id="addto" class="card" hidden></div>
 
         <div id="changed" class="notice" hidden>The artist updated this release. <a href="#" id="refresh">Refresh</a></div>
 
@@ -1473,6 +1556,8 @@ async function releasePage(instance: string, params: string, track = -1) {
               <button type="button" class="cbtn" data-c="${i}" aria-expanded="false" aria-label="Comments on ${esc(t.title)}">${ICON_CHAT}<span class="cn"></span></button>
               <button type="button" class="cbtn rbtn" data-r="${i}" aria-expanded="false" aria-label="Report ${esc(t.title)}" title="Report this track">${ICON_FLAG}<span class="rn"></span></button>
               <button type="button" class="cbtn lbtn" data-l="${i}" aria-label="Link to ${esc(t.title)}" title="Link to this track">${ICON_LINK}</button>
+              <button type="button" class="cbtn" data-add="${i}" aria-label="Add ${esc(t.title)} to a playlist" title="Add to playlist">+</button>
+              ${t.orig ? `<button type="button" class="cbtn" data-dl="${i}" aria-label="Download ${esc(t.title)} as WAV" title="Download WAV">WAV</button>` : ""}
               <div class="cpanel" hidden></div>
               <div class="rpanel" hidden></div>
             </li>`).join("")}
@@ -1507,6 +1592,7 @@ async function releasePage(instance: string, params: string, track = -1) {
             </div>
           </div>
           ${m.artist_bio ? `<p class="muted" style="font-size:0.84rem; margin:6px 0 2px; line-height:1.4;">${esc(m.artist_bio)}</p>` : "" }
+          ${m.artist_support ? `<p class="eyebrow" style="margin:8px 0 2px;">Support</p>${supportHtml(m.artist_support)}` : ""}
           <div class="chips">
             <a class="chip" href="#/a/${esc(params.slice(0, 64))}" title="View creator hub for this publisher">Creator ${esc(relCreator)}</a>
             ${isMaintainer(params.slice(0, 64)) ? `<span class="chip" style="background:#00a8ff; color:#fff; font-weight:700;" title="FreeTunes Creator & Maintainer">Maintainer</span>` : ""}
@@ -1593,6 +1679,8 @@ async function releasePage(instance: string, params: string, track = -1) {
   const nowTitle = $("#now-title");
   const nowTime = $("#now-time");
   const seeker = $<HTMLInputElement>("#bc-seeker");
+  const seekWrap = $("#seek-wrap"), wave = seekWrap.querySelector("svg")!;
+  const playedTo = (pct: number) => wave.querySelector<SVGPathElement>(".done")!.style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
   const streamer = new Streamer(audio);
   const rows = Array.from(app.querySelectorAll<HTMLLIElement>("ol.tracks li"));
   let current = -1;
@@ -1605,6 +1693,11 @@ async function releasePage(instance: string, params: string, track = -1) {
     const durMs = trackObj.chunks.reduce((s, c) => s + c.ms, 0);
     nowTime.textContent = `0:00 / ${fmtTime(durMs)}`;
     seeker.value = "0";
+    const d = trackObj.peaks ? wavePath(trackObj.peaks) : "";
+    wave.querySelectorAll("path").forEach((p) => p.setAttribute("d", d));
+    wave.setAttribute("viewBox", `0 0 ${trackObj.peaks?.length || 200} 64`);
+    seekWrap.classList.toggle("has-wave", !!d);
+    playedTo(0);
     status.textContent = "Buffering...";
     bigPlay.classList.add("playing");
     void streamer.play(trackObj.chunks, (d, n) => (status.textContent = d < n ? `Buffering ${d}/${n}` : ""), trackObj.fec).catch((e) => {
@@ -1612,6 +1705,29 @@ async function releasePage(instance: string, params: string, track = -1) {
       bigPlay.classList.remove("playing");
     });
   };
+
+  const relKey = `${instance}.${params}`, saveBtn = $<HTMLButtonElement>("#save-rel"), addto = $("#addto");
+  const showSaved = (on: boolean) => (saveBtn.textContent = on ? "♥ Saved" : "♡ Save");
+  void getLib().then((l) => showSaved(l.saved.includes(relKey)));
+  saveBtn.onclick = () => void saveLib((l) => showSaved(toggle(l.saved, relKey)));
+  $<HTMLButtonElement>("#add-label").onclick = () => void openAddTo(addto, "label", { r: instance, p: params });
+  app.querySelectorAll<HTMLButtonElement>("button[data-add]").forEach((b) => (b.onclick = () =>
+    void openAddTo(addto, "playlist", { r: instance, p: params, t: +b.dataset.add! })));
+
+  app.querySelectorAll<HTMLButtonElement>("button[data-dl]").forEach((b) => (b.onclick = async () => {
+    const t = m.tracks[+b.dataset.dl!];
+    b.disabled = true;
+    try {
+      const parts: Uint8Array[] = [];
+      for (const c of t.orig!.chunks) { parts.push(await getChunk(c.a)); b.textContent = `${parts.length}/${t.orig!.chunks.length}`; }
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob(parts as BlobPart[], { type: t.orig!.mime }));
+      a.download = `${t.title}.wav`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+    } catch (e) { status.textContent = `Download failed: ${e}`; }
+    b.textContent = "WAV"; b.disabled = false;
+  }));
 
   rows.forEach((li, i) => ($<HTMLButtonElement>("button.play", li).onclick = () => {
     if (i === current) {
@@ -1635,6 +1751,7 @@ async function releasePage(instance: string, params: string, track = -1) {
     const dur = audio.duration || (current >= 0 ? m.tracks[current].chunks.reduce((s, c) => s + c.ms, 0) / 1000 : 0);
     if (dur > 0 && !seeker.matches(":active")) {
       seeker.value = String((cur / dur) * 100);
+      playedTo((cur / dur) * 100);
     }
     nowTime.textContent = `${fmtTime(cur * 1000)} / ${fmtTime(dur * 1000)}`;
   };
@@ -2176,5 +2293,235 @@ async function admin() {
 
 // Initialize header search bar and start routing
 initHeaderSearch();
+// ---------------- library: saved releases, followed artists, your playlists and labels (private, on this node) ----------------
+interface Lib {
+  saved: string[]; // "<instance>.<params>"
+  follows: string[]; // "<owner pk>/<artist name lowercased>"
+  mine: { id: string; params: string; title: string; kind: CollectionMeta["kind"] }[];
+}
+let libP: Promise<Lib> | undefined;
+const getLib = (): Promise<Lib> => (libP ??= storeGet("library").then((s): Lib => ({ saved: [], follows: [], mine: [], ...(s ? JSON.parse(s) : {}) })));
+const saveLib = async (change: (l: Lib) => void) => { const l = await getLib(); change(l); await storePut("library", JSON.stringify(l)); };
+/** Add `v` if missing, remove it if present; true when it is now in. */
+const toggle = (list: string[], v: string) => { const i = list.indexOf(v); if (i >= 0) list.splice(i, 1); else list.push(v); return i < 0; };
+const listed = async () => Object.entries((await loadDirectory()).entries).filter(([, e]) => !e.removed);
+const followsEntry = (l: Lib, e: DirEntry) => l.follows.includes(`${e.params.slice(0, 64)}/${e.artist.trim().toLowerCase()}`);
+
+/** Panel to put a track (playlist) or a whole release (label) into one of your collections, or a new one. */
+async function openAddTo(panel: HTMLElement, kind: CollectionMeta["kind"], item: CollectionItem) {
+  const mine = (await getLib()).mine.filter((c) => c.kind === kind);
+  panel.hidden = false;
+  panel.innerHTML = `
+    <p style="margin-top:0;"><b>Add to a ${kind}</b></p>
+    <div class="chips">${mine.map((c, i) => `<button type="button" class="chip" data-to="${i}">${esc(c.title)}</button>`).join("") || `<span class="muted">You have no ${kind}s yet.</span>`}</div>
+    <div class="actions">
+      <input id="new-col" maxlength="120" placeholder="New ${kind} name" />
+      <button type="button" class="btn small primary" id="new-col-go">Create</button>
+      <button type="button" class="btn small" id="addto-close" aria-label="Close">✕</button>
+      <span class="muted" id="addto-msg"></span>
+    </div>`;
+  const msg = panel.querySelector<HTMLElement>("#addto-msg")!;
+  const run = async (work: () => Promise<string>) => {
+    const btns = panel.querySelectorAll<HTMLButtonElement>("button");
+    btns.forEach((b) => (b.disabled = true));
+    msg.textContent = "Saving...";
+    try { msg.innerHTML = await work(); } catch (e) { msg.textContent = String((e as Error).message ?? e); }
+    btns.forEach((b) => (b.disabled = false));
+  };
+  const link = (id: string, params: string, title: string) => `Added to <a href="#/c/${id}.${params}">${esc(title)}</a>.`;
+  panel.querySelectorAll<HTMLButtonElement>("[data-to]").forEach((b) => (b.onclick = () => run(async () => {
+    const c = mine[+b.dataset.to!], cur = await loadCollection(c.id);
+    if (cur.items.some((x) => x.r === item.r && x.t === item.t)) return "Already there.";
+    if (cur.items.length >= 500) return "This collection is full (500 items).";
+    await updateCollection(c.id, c.params, { title: cur.title, kind: cur.kind, about: cur.about, items: [...cur.items, item] }, cur.ts);
+    return link(c.id, c.params, c.title);
+  })));
+  panel.querySelector<HTMLButtonElement>("#new-col-go")!.onclick = () => run(async () => {
+    const title = panel.querySelector<HTMLInputElement>("#new-col")!.value.trim();
+    if (!title) return `Give the ${kind} a name.`;
+    const { instance, params } = await publishCollection({ title, kind, items: [item] });
+    await saveLib((l) => l.mine.push({ id: instance, params, title, kind }));
+    return link(instance, params, title);
+  });
+  panel.querySelector<HTMLButtonElement>("#addto-close")!.onclick = () => (panel.hidden = true);
+}
+
+/** A track a queue player can play. */
+interface QTrack { title: string; artist: string; href: string; cover?: string; chunks: ChunkRef[]; fec?: TrackMeta["fec"] }
+
+/** A bare queue player for playlists and radio. `next()` gives the following track, or null at the end. */
+function queuePlayer(box: HTMLElement, next: () => Promise<QTrack | null>) {
+  box.innerHTML = `
+    <div class="card qplayer">
+      <div class="qart"></div>
+      <div class="qinfo">
+        <b class="qtitle">Press play</b><br /><small class="qby muted"></small>
+        <div class="bc-status muted qstatus"></div>
+        <div class="actions"><button type="button" class="btn small primary qplay">Play</button><button type="button" class="btn small qskip">Skip ⏭</button></div>
+      </div>
+      <audio preload="none"></audio>
+    </div>`;
+  const q = <T extends Element>(s: string) => box.querySelector<T>(s)!;
+  const audio = q<HTMLAudioElement>("audio"), streamer = new Streamer(audio), st = q<HTMLElement>(".qstatus");
+  let started = false, gen = 0;
+  const go = async (): Promise<void> => {
+    started = true;
+    const me = ++gen;
+    st.textContent = "Loading...";
+    const t = await next().catch(() => null);
+    if (me !== gen) return;
+    if (!t) { st.textContent = "End of the queue."; return; }
+    q(".qtitle").innerHTML = `<a href="${esc(t.href)}">${esc(t.title)}</a>`;
+    q(".qby").textContent = t.artist;
+    q(".qart").innerHTML = art(t.href, t.title, t.cover);
+    lazyCovers(q(".qart"));
+    q(".qplay").textContent = "Pause";
+    await streamer.play(t.chunks, (d, n) => (st.textContent = d < n ? `Buffering ${d}/${n}` : ""), t.fec).catch((e) => {
+      st.textContent = `Could not play it (${e}), skipping...`;
+      setTimeout(() => { if (me === gen) void go(); }, 2000);
+    });
+  };
+  audio.onended = () => void go();
+  audio.onplay = () => (q(".qplay").textContent = "Pause");
+  audio.onpause = () => (q(".qplay").textContent = "Play");
+  q<HTMLButtonElement>(".qplay").onclick = () => { if (!started) void go(); else if (audio.paused) void audio.play(); else audio.pause(); };
+  q<HTMLButtonElement>(".qskip").onclick = () => void go();
+  // stop when the page changes
+  addEventListener("hashchange", () => { gen++; audio.pause(); }, { once: true });
+  return go;
+}
+
+async function libraryPage() {
+  app.innerHTML = `<h1>Library</h1><p class="muted">Kept on this node only: nobody else sees what you save or follow.</p><div id="lib"><p class="muted">Loading...</p></div>`;
+  const l = await getLib();
+  let rows: [string, DirEntry][] = [];
+  try { rows = await listed(); } catch { /* directory unreachable: show what is local */ }
+  const byKey = new Map(rows.map(([id, e]) => [`${id}.${e.params}`, e]));
+  const fresh = rows.filter(([, e]) => followsEntry(l, e)).sort(([, a], [, b]) => b.ts - a.ts).slice(0, 24);
+  const cardOf = (key: string, e?: DirEntry) => e ? card(`#/r/${key}`, key.split(".")[0], e.title, e.artist, e.cover) : `<a class="rel" href="#/r/${esc(key)}">${art(key, "?")}<b>Unlisted release</b><small>open it</small></a>`;
+  $("#lib").innerHTML = `
+    <div class="actions"><a class="btn primary" href="#/radio">Radio: everything</a>${l.follows.length ? `<a class="btn" href="#/radio/follows">Radio: artists you follow</a>` : ""}</div>
+    <h2>Your playlists and labels</h2>
+    ${l.mine.length ? `<div class="chips">${l.mine.map((c) => `<a class="chip" href="#/c/${c.id}.${c.params}">${c.kind === "label" ? "🏷" : "♫"} ${esc(c.title)}</a>`).join("")}</div>`
+      : `<p class="muted">None yet. Use <b>+</b> next to a track for a playlist, or <b>+ Label</b> on a release.</p>`}
+    <h2>New from artists you follow</h2>
+    ${fresh.length ? `<div class="grid">${fresh.map(([id, e]) => card(`#/r/${id}.${e.params}`, id, e.title, e.artist, e.cover, ` · ${new Date(e.ts).toLocaleDateString()}`)).join("")}</div>`
+      : `<p class="muted">${l.follows.length ? "Nothing listed yet." : "Follow artists from their page."}</p>`}
+    ${l.follows.length ? `<div class="chips">${l.follows.map((f) => { const [pk, name] = [f.slice(0, 64), f.slice(65)]; return `<a class="chip" href="#/a/${pk}/${encodeURIComponent(name)}">${esc(name)}</a>`; }).join("")}</div>` : ""}
+    <h2>Saved releases</h2>
+    ${l.saved.length ? `<div class="grid">${l.saved.slice().reverse().map((k) => cardOf(k, byKey.get(k))).join("")}</div>` : `<p class="muted">Press ♡ Save on a release.</p>`}`;
+  lazyCovers(app);
+}
+
+/** Endless shuffle over listed releases: everything, one creator, or the artists you follow. */
+async function radioPage(filter?: string) {
+  app.innerHTML = `<h1>Radio</h1><p class="muted" id="rsub">Loading the directory...</p><div id="radio"></div>`;
+  const l = await getLib();
+  let pool: [string, DirEntry][];
+  try { pool = await listed(); } catch (e) { return void ($("#rsub").textContent = `Could not load the directory: ${e}`); }
+  if (filter === "follows") pool = pool.filter(([, e]) => followsEntry(l, e));
+  else if (filter) pool = pool.filter(([, e]) => e.params.startsWith(filter));
+  $("#rsub").textContent = !pool.length ? "Nothing to play here yet."
+    : `Shuffling ${pool.length} release${pool.length === 1 ? "" : "s"}${filter === "follows" ? " by artists you follow" : filter ? " by this creator" : ""}.`;
+  if (!pool.length) return;
+  const recent: string[] = [];
+  const next = async (): Promise<QTrack | null> => {
+    for (let tries = 0; tries < 5; tries++) {
+      const fresh = pool.filter(([id]) => !recent.includes(id));
+      const [id, e] = (fresh.length ? fresh : pool)[Math.floor(Math.random() * (fresh.length || pool.length))];
+      recent.push(id); if (recent.length > Math.min(10, pool.length - 1)) recent.shift();
+      try {
+        const r = await loadRelease(id, e.params);
+        if (r.meta.deleted || !r.meta.tracks.length) continue;
+        const i = Math.floor(Math.random() * r.meta.tracks.length), t = r.meta.tracks[i];
+        return { title: t.title, artist: `${r.meta.artist} · ${r.meta.title}`, href: `#/r/${id}.${e.params}/${i}`, cover: r.meta.cover?.addr, chunks: t.chunks, fec: t.fec };
+      } catch { /* unreachable release: try another */ }
+    }
+    return null;
+  };
+  void queuePlayer($("#radio"), next)();
+}
+
+/** A playlist (tracks, played in order) or a label (a grid of releases). The owner can reorder, remove, rename, delete. */
+async function collectionPage(id: string, params: string) {
+  app.innerHTML = `<p class="muted">Loading...</p>`;
+  let c: CollectionMeta;
+  try { c = await loadCollection(id); }
+  catch (e) { return void (app.innerHTML = `<p class="err">Could not load it: ${esc(String(e))}</p><p><a href="#/">← Back</a></p>`); }
+  if (c.deleted) return void (app.innerHTML = `<div class="gone"><h1>Removed</h1><p class="muted">Its curator took it down.</p><a class="btn" href="#/">Back</a></div>`);
+  const owner = params.slice(0, 64), yours = (await peekIdentity())?.pk === owner;
+  const rels = new Map<string, ReleaseMeta | null>();
+  await Promise.all([...new Set(c.items.map((i) => i.r))].map(async (r) => {
+    try { const m = (await loadRelease(r, c.items.find((i) => i.r === r)!.p)).meta; rels.set(r, m.deleted ? null : m); } catch { rels.set(r, null); }
+  }));
+  const items = c.items.slice();
+  const trackOf = (it: CollectionItem) => { const m = rels.get(it.r); return m && it.t !== undefined ? m.tracks[it.t] : undefined; };
+  const label = c.kind === "label";
+  const draw = () => {
+    $("#items").innerHTML = label
+      ? `<div class="grid">${items.map((it, k) => { const m = rels.get(it.r); return `<div>${m ? card(`#/r/${it.r}.${it.p}`, it.r, m.title, m.artist, m.cover?.addr) : `<div class="muted">Unavailable release</div>`}${yours ? ownerBtns(k) : ""}</div>`; }).join("")}</div>`
+      : `<ol class="tracks">${items.map((it, k) => { const m = rels.get(it.r), t = trackOf(it); return `<li>
+          ${t ? `<button type="button" class="play" data-p="${k}" aria-label="Play ${esc(t.title)}">${ICON_PLAY}${ICON_PAUSE}</button>` : ""}
+          <span class="tnum">${k + 1}.</span>
+          <span class="tt">${t && m ? `${esc(t.title)} <small class="muted">— <a href="#/r/${it.r}.${it.p}/${it.t}">${esc(m.artist)} · ${esc(m.title)}</a></small>` : `<span class="muted">Unavailable track</span>`}</span>
+          ${t ? `<small class="muted">${fmtTime(t.chunks.reduce((s, x) => s + x.ms, 0))}</small>` : ""}
+          ${yours ? ownerBtns(k) : ""}</li>`; }).join("")}</ol>`;
+    lazyCovers($("#items"));
+    app.querySelectorAll<HTMLButtonElement>("[data-p]").forEach((b) => (b.onclick = () => { pos = +b.dataset.p!; void play?.(); }));
+    app.querySelectorAll<HTMLButtonElement>("[data-mv]").forEach((b) => (b.onclick = () => {
+      const [k, d] = b.dataset.mv!.split(",").map(Number);
+      if (k + d < 0 || k + d >= items.length) return;
+      [items[k], items[k + d]] = [items[k + d], items[k]]; draw(); dirty();
+    }));
+    app.querySelectorAll<HTMLButtonElement>("[data-rm]").forEach((b) => (b.onclick = () => { items.splice(+b.dataset.rm!, 1); draw(); dirty(); }));
+  };
+  const ownerBtns = (k: number) => `<span class="owner-btns"><button type="button" class="cbtn" data-mv="${k},-1" aria-label="Move up">↑</button><button type="button" class="cbtn" data-mv="${k},1" aria-label="Move down">↓</button><button type="button" class="cbtn" data-rm="${k}" aria-label="Remove">✕</button></span>`;
+  app.innerHTML = `
+    <p><a href="#/library">← Library</a></p>
+    <p class="eyebrow">${label ? "Label" : "Playlist"} · curated by <a href="#/a/${owner}">${esc(personaName(owner).slice(0, 12))}…</a></p>
+    <h1>${esc(c.title)}</h1>
+    ${c.about ? `<p>${esc(c.about)}</p>` : ""}
+    ${label ? "" : `<div id="qp"></div>`}
+    ${yours ? `
+      <div class="card" id="col-edit">
+        <label class="field"><span>Title</span><input id="col-title" maxlength="120" value="${esc(c.title)}" /></label>
+        <label class="field"><span>About</span><textarea id="col-about" rows="2" maxlength="2000">${esc(c.about ?? "")}</textarea></label>
+        <div class="actions"><button type="button" class="btn primary" id="col-save">Save changes</button><button type="button" class="btn danger" id="col-del">Delete</button><span class="muted" id="col-msg"></span></div>
+      </div>` : ""}
+    <div id="items"></div>
+    <label class="field share"><span>Link to share</span><input readonly value="${esc(pageUrl(`#/c/${id}.${params}`))}" onfocus="this.select()" /></label>`;
+  let pos = 0, play: (() => Promise<void>) | undefined;
+  if (!label) play = queuePlayer($("#qp"), async () => {
+    while (pos < items.length) {
+      const it = items[pos++], m = rels.get(it.r), t = trackOf(it);
+      if (m && t) return { title: t.title, artist: `${m.artist} · ${m.title}`, href: `#/r/${it.r}.${it.p}/${it.t}`, cover: m.cover?.addr, chunks: t.chunks, fec: t.fec };
+    }
+    return null;
+  });
+  const dirty = () => { const m = app.querySelector("#col-msg"); if (m) m.textContent = "Unsaved changes."; };
+  draw();
+  if (!yours) return;
+  const msg = $("#col-msg");
+  $<HTMLButtonElement>("#col-save").onclick = async () => {
+    const title = $<HTMLInputElement>("#col-title").value.trim();
+    if (!title || !items.length) return void (msg.textContent = !title ? "A title is required." : "It needs at least one item; delete it instead.");
+    msg.textContent = "Saving...";
+    try {
+      await updateCollection(id, params, { title, kind: c.kind, about: $<HTMLTextAreaElement>("#col-about").value.trim() || undefined, items }, c.ts);
+      await saveLib((l) => l.mine.forEach((x) => { if (x.id === id) x.title = title; }));
+      void collectionPage(id, params);
+    } catch (e) { msg.textContent = String((e as Error).message ?? e); }
+  };
+  $<HTMLButtonElement>("#col-del").onclick = async () => {
+    if (!confirm(`Delete this ${c.kind}? The releases themselves are not touched.`)) return;
+    msg.textContent = "Deleting...";
+    try {
+      await deleteCollection(id, params, c.ts);
+      await saveLib((l) => (l.mine = l.mine.filter((x) => x.id !== id)));
+      location.hash = "#/library";
+    } catch (e) { msg.textContent = String((e as Error).message ?? e); }
+  };
+}
+
 addEventListener("hashchange", route);
 route();
