@@ -1414,7 +1414,7 @@ async function releaseForm(existing?: Release) {
           const fecRes = encodeFEC(fullAudio, { shardSize: pieces[0].data.length });
           for (let pIdx = 0; pIdx < fecRes.m; pIdx++) {
             const parityData = fecRes.shards[fecRes.k + pIdx].data;
-            chunks.push({ a: await putChunk(parityData), ms: 0, n: parityData.length, is_parity: true });
+            chunks.push({ a: await putChunk(parityData), ms: 1, n: parityData.length, is_parity: true }); // the release contract refuses ms 0
           }
           fecMeta = {
             k: fecRes.k,
