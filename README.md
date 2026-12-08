@@ -8,7 +8,7 @@
 
 An artist publishes a release (cover, title, licence, MP3 tracks) and anyone can stream it. No accounts, no hosting, no payments.
 
-- **Publish**: pick the MP3 files and an optional cover, choose a licence, tick the rights declaration, publish. Optionally list the release in the public directory.
+- **Publish**: pick the MP3 or WAV files and an optional cover, choose a licence, tick the rights declaration, publish. Optionally list the release in the public directory.
 - **Edit**: the artist can change title, artist, licence and cover, rename, reorder and remove tracks, and add new ones. The release keeps its address; listeners are told when it changes.
 - **Remove**: the artist can take a release down. It disappears from FreeTunes and from the directory, and the contract is replaced by a signed notice. **This does not erase the audio** (see below).
 - **Stream**: a release page with the cover, track list and a player. Playback starts after the first chunk arrives instead of waiting for the whole file, and you can seek once the track is buffered.
@@ -16,6 +16,11 @@ An artist publishes a release (cover, title, licence, MP3 tracks) and anyone can
 - **Artist page** (`#/a/<key>`): the releases an artist key has listed in the directory (plus, for you, your unlisted ones), linked from every release page.
 - **About box**: an optional free-text description (credits, notes, links) on each release, edited with the rest of the release.
 - **Comment**: people with an identity can comment on each track; everyone can read.
+- **Radio** (`#/radio`): endless shuffle over the directory, or only the artists you follow (`#/radio/follows`), or one creator (`#/radio/<key>`).
+- **Library** (`#/library`): save releases and follow artists (kept privately on your node), with the newest releases of the artists you follow.
+- **Playlists and labels** (`#/c/<id>`): add any track to a playlist, or any release to a label. They are public, signed by their curator, and hold only references. The curator can reorder, remove, rename and delete.
+- **Tags and waveform**: titles, track order, artist, album and embedded cover are read from the files' tags; the player shows a waveform computed at publish time.
+- **Support links**: an artist can list donation links and crypto addresses on their page.
 - **Report**: anyone can report a release or a track (for example one that may infringe copyright). Reports are public, rate-limited with [ante](https://github.com/soudasuwa/ante) proofs of work, and reach the moderator's queue.
 
 ## Design
@@ -29,7 +34,8 @@ Everything is a Freenet contract:
 | **Directory** (`directory/`) | Public list of releases. Each entry (title, artist, cover address) is signed by the release owner and carries a proof-of-work. The owner can replace it or mark it removed; the tombstone stays so an older entry cannot come back. The newest 500 are kept. The admin key can publish a signed blocklist. | one shared instance (its parameter is the admin public key) |
 | **Comments** (`comments/`) | The comments of one release, per track. Each comment is signed by its author and carries a small proof-of-work; removals are signed too and only count when made by the comment's author or the release owner. The newest 1000 are kept. | `blake3(code \|\| release parameters)`: one per release, created by the owner when publishing or editing |
 | **Reports** (`reports/`) | Reports about releases and tracks: kind (copyright, illegal, other), a note, an optional contact and an **ante proof**. One report per release, track and ante identity. The newest 2000 are kept. | one shared instance (no parameters) |
-| **Identity delegate** (`delegate/`) | The node's app key (disposable, delegated by your whoiam persona), plus a small per-app store (session, artist name, your releases, published chunk addresses). | one per calling web app |
+| **Collection** (`collection/`) | A playlist (release + track index references) or a label (release references), up to 500 items, with title and about text. Signed by its curator like a release (`ftp1|<params>|<meta>`), last write wins, signed tombstone to delete. No audio. | `blake3(code \|\| owner persona \|\| random salt \|\| app path)` |
+| **Identity delegate** (`delegate/`) | The node's app key (disposable, delegated by your whoiam persona), plus a small per-app store (session, artist name, your releases, published chunk addresses, your library). | one per calling web app |
 
 The release contract refuses anything that does not carry `rights: true`, a known licence and valid, signed metadata, edits included. Only the key the release was created with can edit or remove it. Signatures are bound to the full contract parameters, so a signed release cannot be cloned into another contract.
 
@@ -69,7 +75,7 @@ Limits: delegations do not expire or get revoked yet (contracts have no clock), 
 
 | Layer | What is used |
 | --- | --- |
-| Contracts and delegate | Rust (stable, `wasm32-unknown-unknown`), `freenet-stdlib` 0.8, `serde_json` state, `ed25519-dalek`, `sha2`, `blake3`, and `ante-core` (git, pinned commit, protocol feature off) in the reports contract. Five contracts and one delegate, in a Cargo workspace. |
+| Contracts and delegate | Rust (stable, `wasm32-unknown-unknown`), `freenet-stdlib` 0.8, `serde_json` state, `ed25519-dalek`, `sha2`, `blake3`, and `ante-core` (git, pinned commit, protocol feature off) in the reports contract. Six contracts and one delegate, in a Cargo workspace. |
 | Node | [Freenet](https://freenet.org) (`freenet`, `fdev` for publishing), served to the browser through the node's web container (sandboxed iframe, WebSocket to the node). |
 | UI | TypeScript 5, Vite 6, no framework (plain DOM and a hash router). `@freenetorg/freenet-stdlib` 0.4 (WebSocket API; delegate requests go through `sendRequest`, the SDK has no method), `@noble/ed25519` 2, `@noble/hashes` 2 (blake3, sha256). |
 | Vendored | `ui/src/cbor.ts` from ante (minimal CBOR codec, MIT or Apache-2.0; only its Reader constructor was rewritten) and `ui/src/ante-delegate.wasm` (the published ante delegate, hash-pinned). |
@@ -97,8 +103,9 @@ On a local dev node (no network latency):
 
 ## Known limits
 
+- **Playlists and labels are not listed anywhere.** They are found through their link or the curator's own library; the directory only lists releases.
 - **Availability.** Nodes drop the least requested contracts. The artist must keep a node running, or someone must seed the release.
-- **MP3 only** (MPEG-1 Layer III). No transcoding. Other formats are rejected at publish time.
+- **MP3 or WAV.** MP3 must be MPEG-1 Layer III. WAV is converted in the browser to a 192 kbit/s MP3 for streaming, and the original WAV is also stored (about 10x the size) and offered as a download. Other formats are ignored.
 - Streaming through `MediaSource` was checked in Chromium (buffering, duration, seeking). Audible playback was not checked in the test environment, and `audio/mpeg` support in other browsers is untested.
 - Limits in the UI: 30 tracks and 250 MB per release, 60 MB per track.
 - No payments, downloads page or artist profile pages.

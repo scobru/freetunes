@@ -6,7 +6,7 @@
     "dev": "npm --prefix ui run dev",
     "start": "npm --prefix ui run dev",
     "build:ui": "npm --prefix ui run build",
-    "build:contract": "cargo build --release --target wasm32-unknown-unknown -p freetunes-chunk -p freetunes-release -p freetunes-directory -p freetunes-identity -p freetunes-comments -p freetunes-reports && node -e \"for (const n of ['chunk','release','directory','identity','comments','reports']) require('fs').copyFileSync('target/wasm32-unknown-unknown/release/freetunes_' + n + '.wasm', 'ui/src/' + n + '.wasm')\"",
+    "build:contract": "cargo build --release --target wasm32-unknown-unknown -p freetunes-chunk -p freetunes-release -p freetunes-directory -p freetunes-identity -p freetunes-comments -p freetunes-reports -p freetunes-collection && node -e \"for (const n of ['chunk','release','directory','identity','comments','reports','collection']) require('fs').copyFileSync('target/wasm32-unknown-unknown/release/freetunes_' + n + '.wasm', 'ui/src/' + n + '.wasm')\"",
     "build": "npm run build:contract && npm run build:ui",
     "freenet:build": "npm run build:ui",
     "freenet:init": "fdev website init freetunes",

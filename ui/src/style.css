@@ -1046,3 +1046,22 @@ textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, m
   from { opacity: 0; transform: translateY(-6px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+.support { list-style: none; padding: 0; margin: 4px 0; display: grid; gap: 4px; font-size: 0.88rem; }
+
+/* Waveform behind the seek bar, when the track has one */
+.bc-seeker-wrap { position: relative; }
+.bc-seeker-wrap .wave { display: none; }
+.bc-seeker-wrap.has-wave { height: 44px; }
+.bc-seeker-wrap.has-wave .wave { display: block; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.wave path { stroke-width: 0.6; fill: none; }
+.wave .all { stroke: var(--line); }
+.wave .done { stroke: var(--accent); }
+.bc-seeker-wrap.has-wave .bc-seeker { position: relative; height: 100%; margin: 0; opacity: 0; }
+
+/* Queue player (playlists, radio) */
+.qplayer { display: flex; gap: 14px; align-items: center; margin: 12px 0 18px; }
+.qplayer .qart { width: 96px; flex: none; }
+.qplayer .qinfo { min-width: 0; flex: 1; }
+.qplayer audio { display: none; }
+.owner-btns { display: inline-flex; gap: 2px; margin-left: auto; }
