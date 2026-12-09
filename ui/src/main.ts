@@ -1,5 +1,6 @@
 import "./style.css";
 import { peaksOf, readTags, wavePath } from "./tags";
+import { unzip } from "./zip";
 import {
   APP_PATH_HEX, blockReleases, createLocalIdentity, deleteRelease, finishSignIn, flushKnown, officialViso, fmtTime, getChunk,
   isRemoved, LICENSES, listRelease, loadComments, loadDirectory, loadRelease, makeCover, onRemoteChange, peekIdentity, personaName, publishRelease,
@@ -1269,8 +1270,10 @@ async function releaseForm(existing?: Release) {
       <h2>Tracks</h2>
       <p class="muted"><small>MP3 (MPEG-1 Layer III) or WAV files; WAV is converted to MP3 in your browser. Up to ${MAX_TRACKS} tracks, ${MAX_TRACK_BYTES / 1048576} MB each.</small></p>
       <ol id="tracklist"></ol>
-      <label class="drop" id="drop"><input id="files" type="file" accept=".mp3,audio/mpeg,.wav,audio/wav,audio/x-wav" multiple />
-        <b>Drop MP3 or WAV files here</b><br /><small>or click to choose</small></label>
+      <label class="drop" id="drop"><input id="files" type="file" accept=".mp3,audio/mpeg,.wav,audio/wav,audio/x-wav,.zip,application/zip" multiple />
+        <b>Drop MP3 or WAV files, or a ZIP of them, here</b><br /><small>or click to choose</small></label>
+      <label class="field"><span>Or import a ZIP from a link <small class="muted">(TuneCamp's "Export to FreeTunes" link, or any direct ZIP link)</small></span><input id="zipurl" type="url" placeholder="https://..." spellcheck="false" /></label>
+      <div class="actions"><button id="zipgo" type="button">Import</button></div>
     </div>
 
     <label class="check"><input id="rights" type="checkbox" />${esc(RIGHTS_TEXT)}</label>
@@ -1318,9 +1321,22 @@ async function releaseForm(existing?: Release) {
   };
   drawTracks();
 
-  const addFiles = async (files: File[]) => {
+  const addFiles = async (picked: File[]) => {
     const msg = $("#msg");
     const added: { item: Item; track?: number }[] = [];
+    const files: File[] = [];
+    for (const f of picked) {
+      if (!/\.zip$/i.test(f.name) && !/zip/.test(f.type)) { files.push(f); continue; }
+      msg.textContent = `Unpacking "${f.name}"...`;
+      try { files.push(...(await unzip(new Uint8Array(await f.arrayBuffer())))); }
+      catch (e) { msg.textContent = `Could not read "${f.name}": ${(e as Error).message}`; return; }
+    }
+    // A cover image in the archive (TuneCamp's cover.*, Bandcamp's cover.jpg) unless the release already has one.
+    const img = files.find((f) => /^(cover|folder|front)\.(jpe?g|png|webp)$/i.test(f.name));
+    if (img && !coverFile && !m?.cover) {
+      coverFile = new File([img], img.name, { type: /png$/i.test(img.name) ? "image/png" : /webp$/i.test(img.name) ? "image/webp" : "image/jpeg" });
+      $("#prev").innerHTML = `<div class="art loaded"><img class="on" src="${URL.createObjectURL(coverFile)}" alt="" /></div>`;
+    }
     for (const f of files) {
       const mp3 = /\.mp3$/i.test(f.name) || f.type === "audio/mpeg";
       if (!mp3 && !/\.wav$/i.test(f.name) && !/^audio\/(x-)?wav$/.test(f.type)) continue;
@@ -1351,6 +1367,18 @@ async function releaseForm(existing?: Release) {
     drawTracks();
   };
   $<HTMLInputElement>("#files").onchange = (e) => { addFiles(Array.from((e.target as HTMLInputElement).files ?? [])); (e.target as HTMLInputElement).value = ""; };
+  $("#zipgo").onclick = async () => {
+    const url = $<HTMLInputElement>("#zipurl").value.trim();
+    if (!url) return;
+    $("#msg").textContent = "Downloading...";
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`the server answered ${r.status}`);
+      await addFiles([new File([await r.blob()], "import.zip")]);
+    } catch (e) {
+      $("#msg").textContent = `Could not download it (${(e as Error).message}). Open the link in a new tab to save the ZIP, then drop it here.`;
+    }
+  };
   const drop = $("#drop");
   drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
   drop.ondragleave = () => drop.classList.remove("over");

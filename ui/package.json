@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "node --test src/whoiam.test.ts src/ante.test.ts src/tags.test.ts"
+    "test": "node --test src/whoiam.test.ts src/ante.test.ts src/tags.test.ts src/zip.test.ts"
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",
