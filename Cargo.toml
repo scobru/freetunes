@@ -1,5 +1,5 @@
 [workspace]
-members = ["chunk", "release", "directory", "delegate", "comments", "reports", "collection"]
+members = ["chunk", "release", "directory", "delegate", "comments", "reports", "collection", "labels"]
 resolver = "2"
 
 [profile.release]

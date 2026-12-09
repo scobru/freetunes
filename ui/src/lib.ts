@@ -24,6 +24,7 @@ import directoryWasm from "./directory.wasm?url";
 import commentsWasm from "./comments.wasm?url";
 import identityWasm from "./identity.wasm?url";
 import reportsWasm from "./reports.wasm?url";
+import labelsWasm from "./labels.wasm?url";
 import anteWasm from "./ante-delegate.wasm?url";
 import { encodeFEC, decodeFEC, regenerateShard } from "freenet-blob";
 
@@ -579,6 +580,37 @@ export async function listRelease(instance: string, params: string, title: strin
   const nonce = await mine(msg, POW_BITS);
   await loadDirectory(); // makes sure it exists and caches its full key for the update
   await sendDelta(await directoryId(), { entries: { [instance]: { params, title, artist, cover, removed, ts, nonce, sig, cert: me.cert } } });
+}
+
+// ---------------------------------------------------------------- label names (see labels/src/lib.rs)
+/** A label name, owned for good by the persona that claimed it first; points to its label collection. */
+export interface LabelClaim {
+  name: string; collection: string; params: string; avatar: string; removed: boolean; ts: number; nonce: number; sig: string; cert: Cert;
+}
+/** The form names are compared in; must match `norm` in labels/src/lib.rs. */
+export const labelKey = (name: string) => name.trim().split(/\s+/).join(" ").toLowerCase();
+let labelsIdP: Promise<string> | undefined;
+const labelsId = () => (labelsIdP ??= keyOf(labelsWasm, new Uint8Array()).then((k) => k.encode()));
+
+/** All claimed label names, by `labelKey`. The first visitor on a node creates the registry (empty). */
+export async function loadLabelNames(): Promise<Record<string, LabelClaim>> {
+  const id = await labelsId();
+  try { return (await getJson<{ names: Record<string, LabelClaim> }>(id)).names; }
+  catch {
+    await putContract(labelsWasm, new Uint8Array(), enc.encode(JSON.stringify({ names: {} })));
+    return (await getJson<{ names: Record<string, LabelClaim> }>(id)).names;
+  }
+}
+
+/** Claim a label name for one of your label collections, or update your claim (avatar, removed). Refuses a name someone else holds. */
+export async function claimLabel(name: string, collection: string, params: string, avatar = "", removed = false) {
+  const me = await requireIdentity(); // must own the collection (first 32 bytes of params)
+  name = name.trim();
+  const key = labelKey(name), cur = (await loadLabelNames())[key];
+  if (cur && cur.params.slice(0, 64) !== me.pk) throw new Error(`The label name "${cur.name}" is already taken.`);
+  const ts = Math.max(Date.now(), (cur?.ts ?? 0) + 1), msg = `ftn1|${name}|${collection}|${params}|${avatar}|${ts}|${removed ? 1 : 0}`;
+  const sig = await me.sign(msg), nonce = await mine(msg, POW_BITS);
+  await sendDelta(await labelsId(), { [key]: { name, collection, params, avatar, removed, ts, nonce, sig, cert: me.cert } });
 }
 
 /** Admin / Moderator: replace the blocklist (blocked releases disappear from the directory).

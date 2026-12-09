@@ -547,6 +547,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "freetunes-labels"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "freenet-stdlib",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "whoiam-delegation",
+]
+
+[[package]]
 name = "freetunes-release"
 version = "0.1.0"
 dependencies = [
