@@ -35,6 +35,7 @@ Everything is a Freenet contract:
 | **Comments** (`comments/`) | The comments of one release, per track. Each comment is signed by its author and carries a small proof-of-work; removals are signed too and only count when made by the comment's author or the release owner. The newest 1000 are kept. | `blake3(code \|\| release parameters)`: one per release, created by the owner when publishing or editing |
 | **Reports** (`reports/`) | Reports about releases and tracks: kind (copyright, illegal, other), a note, an optional contact and an **ante proof**. One report per release, track and ante identity. The newest 2000 are kept. | one shared instance (no parameters) |
 | **Collection** (`collection/`) | A playlist (release + track index references) or a label (release references), up to 500 items, with title and about text. Signed by its curator like a release (`ftp1|<params>|<meta>`), last write wins, signed tombstone to delete. No audio. | `blake3(code \|\| owner persona \|\| random salt \|\| app path)` |
+| **Labels** (`labels/`) | Label names: one name (compared ignoring case and extra spaces) per label, owned for good by the persona that claimed it first, pointing to its label collection, with an optional avatar chunk. Signed like a directory entry, with a proof-of-work. Only the owner can repoint it, change the avatar or mark it removed; the name is never freed. | one shared instance (no parameters) |
 | **Identity delegate** (`delegate/`) | The node's app key (disposable, delegated by your whoiam persona), plus a small per-app store (session, artist name, your releases, published chunk addresses, your library). | one per calling web app |
 
 The release contract refuses anything that does not carry `rights: true`, a known licence and valid, signed metadata, edits included. Only the key the release was created with can edit or remove it. Signatures are bound to the full contract parameters, so a signed release cannot be cloned into another contract.
@@ -75,7 +76,7 @@ Limits: delegations do not expire or get revoked yet (contracts have no clock), 
 
 | Layer | What is used |
 | --- | --- |
-| Contracts and delegate | Rust (stable, `wasm32-unknown-unknown`), `freenet-stdlib` 0.8, `serde_json` state, `ed25519-dalek`, `sha2`, `blake3`, and `ante-core` (git, pinned commit, protocol feature off) in the reports contract. Six contracts and one delegate, in a Cargo workspace. |
+| Contracts and delegate | Rust (stable, `wasm32-unknown-unknown`), `freenet-stdlib` 0.8, `serde_json` state, `ed25519-dalek`, `sha2`, `blake3`, and `ante-core` (git, pinned commit, protocol feature off) in the reports contract. Seven contracts and one delegate, in a Cargo workspace. |
 | Node | [Freenet](https://freenet.org) (`freenet`, `fdev` for publishing), served to the browser through the node's web container (sandboxed iframe, WebSocket to the node). |
 | UI | TypeScript 5, Vite 6, no framework (plain DOM and a hash router). `@freenetorg/freenet-stdlib` 0.4 (WebSocket API; delegate requests go through `sendRequest`, the SDK has no method), `@noble/ed25519` 2, `@noble/hashes` 2 (blake3, sha256). |
 | Vendored | `ui/src/cbor.ts` from ante (minimal CBOR codec, MIT or Apache-2.0; only its Reader constructor was rewritten) and `ui/src/ante-delegate.wasm` (the published ante delegate, hash-pinned). |

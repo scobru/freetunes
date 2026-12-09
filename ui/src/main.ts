@@ -9,7 +9,7 @@ import {
   FREETUNES_MAINTAINER, FREETUNES_DEFAULT_MODS, isMaintainer, isModerator,
   type ReportsState, type Kind, type ChunkRef, type CommentsState, type Identity, type Mp3Piece, type Release, type TrackMeta, type ReleaseMeta,
   type DirEntry, encodeFEC, publishCollection, loadCollection, updateCollection, deleteCollection,
-  type CollectionItem, type CollectionMeta,
+  type CollectionItem, type CollectionMeta, loadLabelNames, claimLabel, labelKey, type LabelClaim,
 } from "./lib";
 
 const app = document.getElementById("app")!;
@@ -41,7 +41,7 @@ function route() {
   const h = location.hash;
   const q = new URLSearchParams(location.search);
   if (q.has("viso") || q.has("whoiam")) return signInCallback(q);
-  const here = h === "#/publish" ? "publish" : h === "#/identity" ? "identity" : h === "#/artists" ? "artists" : h === "#/library" ? "library" : h.startsWith("#/radio") ? "radio" : h === "" || h === "#/" ? "explore" : "";
+  const here = h === "#/publish" ? "publish" : h === "#/identity" ? "identity" : h === "#/artists" ? "artists" : h === "#/library" ? "library" : h === "#/labels" ? "labels" : h.startsWith("#/radio") ? "radio" : h === "" || h === "#/" ? "explore" : "";
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((a) => a.toggleAttribute("aria-current", a.dataset.nav === here));
   window.scrollTo(0, 0);
 
@@ -50,6 +50,7 @@ function route() {
   if (h === "#/admin") return admin();
   if (h === "#/artists") return artistsPage();
   if (h === "#/library") return libraryPage();
+  if (h === "#/labels") return labelsPage();
   const rad = h.match(/^#\/radio(?:\/(follows|[0-9a-f]{64}))?$/);
   if (rad) return radioPage(rad[1]);
   const col = h.match(/^#\/c\/([1-9A-HJ-NP-Za-km-z]+)\.([0-9a-f]{96,})$/);
@@ -872,10 +873,18 @@ async function renderCreatorHub(
       ${unlisted.map((r) => card(r.hash, idOfHash(r.hash), r.title, r.artist, r.cover, " · not listed", `data-artist="${esc(r.artist.trim().toLowerCase())}"`)).join("")}
     </div>
 
+    <div id="creator-labels"></div>
+
     <label class="field share" style="margin-top:24px;"><span>Link to share creator hub</span><input readonly value="${esc(pageUrl(`#/a/${pk}`))}" onfocus="this.select()" /></label>
   `;
 
   lazyCovers(app);
+  void loadLabelNames().then((names) => {
+    const own = Object.values(names).filter((c) => !c.removed && c.params.startsWith(pk)), box = app.querySelector<HTMLElement>("#creator-labels");
+    if (!box || !own.length) return;
+    box.innerHTML = `<h2>Labels</h2><div class="grid">${own.map(labelCard).join("")}</div>`;
+    lazyCovers(box);
+  }).catch(() => { /* registry unreachable: no labels section */ });
 
   if (yours) {
     const editBtn = app.querySelector<HTMLButtonElement>("#edit-creator-btn");
@@ -2367,8 +2376,13 @@ async function openAddTo(panel: HTMLElement, kind: CollectionMeta["kind"], item:
   panel.querySelector<HTMLButtonElement>("#new-col-go")!.onclick = () => run(async () => {
     const title = panel.querySelector<HTMLInputElement>("#new-col")!.value.trim();
     if (!title) return `Give the ${kind} a name.`;
+    if (kind === "label") {
+      const taken = (await loadLabelNames())[labelKey(title)];
+      if (taken && !(taken.removed && taken.params.slice(0, 64) === (await peekIdentity())?.pk)) return `The label name "${esc(taken.name)}" is already taken: pick another.`;
+    }
     const { instance, params } = await publishCollection({ title, kind, items: [item] });
     await saveLib((l) => l.mine.push({ id: instance, params, title, kind }));
+    if (kind === "label") await claimLabel(title, instance, params);
     return link(instance, params, title);
   });
   panel.querySelector<HTMLButtonElement>("#addto-close")!.onclick = () => (panel.hidden = true);
@@ -2471,6 +2485,20 @@ async function radioPage(filter?: string) {
 }
 
 /** A playlist (tracks, played in order) or a label (a grid of releases). The owner can reorder, remove, rename, delete. */
+const labelCard = (c: LabelClaim) => card(`#/c/${c.collection}.${c.params}`, c.collection, c.name, `by ${personaName(c.params.slice(0, 64)).slice(0, 12)}…`, c.avatar || undefined);
+
+/** Every label name in the registry, A to Z. */
+async function labelsPage() {
+  app.innerHTML = `<h1>Labels</h1><p class="muted">Each label name is unique and belongs to the curator who took it first.</p><div id="labels"><p class="muted">Loading...</p></div>`;
+  let names: LabelClaim[];
+  try { names = Object.values(await loadLabelNames()).filter((c) => !c.removed); }
+  catch (e) { return void ($("#labels").innerHTML = `<p class="err">Could not load the labels: ${esc(String(e))}</p>`); }
+  names.sort((a, b) => a.name.localeCompare(b.name));
+  $("#labels").innerHTML = names.length ? `<div class="grid">${names.map(labelCard).join("")}</div>`
+    : `<p class="muted">No labels yet. Open a release and press <b>+ Label</b> to start one.</p>`;
+  lazyCovers(app);
+}
+
 async function collectionPage(id: string, params: string) {
   app.innerHTML = `<p class="muted">Loading...</p>`;
   let c: CollectionMeta;
@@ -2478,13 +2506,18 @@ async function collectionPage(id: string, params: string) {
   catch (e) { return void (app.innerHTML = `<p class="err">Could not load it: ${esc(String(e))}</p><p><a href="#/">← Back</a></p>`); }
   if (c.deleted) return void (app.innerHTML = `<div class="gone"><h1>Removed</h1><p class="muted">Its curator took it down.</p><a class="btn" href="#/">Back</a></div>`);
   const owner = params.slice(0, 64), yours = (await peekIdentity())?.pk === owner;
+  const label = c.kind === "label";
+  const names = label ? await loadLabelNames().catch(() => ({} as Record<string, LabelClaim>)) : {};
+  // this label's name claim, if it is ours and points here (labels made before the registry have none)
+  const here = (k: string) => { const n = names[k]; return n && n.params === params && n.collection === id ? n : undefined; };
+  const claim = here(labelKey(c.title)), clash = label && !claim && names[labelKey(c.title)];
+  let avatarFile: File | undefined;
   const rels = new Map<string, ReleaseMeta | null>();
   await Promise.all([...new Set(c.items.map((i) => i.r))].map(async (r) => {
     try { const m = (await loadRelease(r, c.items.find((i) => i.r === r)!.p)).meta; rels.set(r, m.deleted ? null : m); } catch { rels.set(r, null); }
   }));
   const items = c.items.slice();
   const trackOf = (it: CollectionItem) => { const m = rels.get(it.r); return m && it.t !== undefined ? m.tracks[it.t] : undefined; };
-  const label = c.kind === "label";
   const draw = () => {
     $("#items").innerHTML = label
       ? `<div class="grid">${items.map((it, k) => { const m = rels.get(it.r); return `<div>${m ? card(`#/r/${it.r}.${it.p}`, it.r, m.title, m.artist, m.cover?.addr) : `<div class="muted">Unavailable release</div>`}${yours ? ownerBtns(k) : ""}</div>`; }).join("")}</div>`
@@ -2507,13 +2540,16 @@ async function collectionPage(id: string, params: string) {
   app.innerHTML = `
     <p><a href="#/library">← Library</a></p>
     <p class="eyebrow">${label ? "Label" : "Playlist"} · curated by <a href="#/a/${owner}">${esc(personaName(owner).slice(0, 12))}…</a></p>
+    ${label ? `<div id="col-avatar" style="width:120px">${art(id, c.title, claim?.avatar || undefined)}</div>` : ""}
     <h1>${esc(c.title)}</h1>
+    ${clash ? `<p class="muted">The name "${esc(clash.name)}" belongs to another label, so this one is not listed under it.${yours ? " Rename it to list it." : ""}</p>` : ""}
     ${c.about ? `<p>${esc(c.about)}</p>` : ""}
     ${label ? "" : `<div id="qp"></div>`}
     ${yours ? `
       <div class="card" id="col-edit">
         <label class="field"><span>Title</span><input id="col-title" maxlength="120" value="${esc(c.title)}" /></label>
         <label class="field"><span>About</span><textarea id="col-about" rows="2" maxlength="2000">${esc(c.about ?? "")}</textarea></label>
+        ${label ? `<label class="field"><span>Avatar</span><input id="col-avatar-file" type="file" accept="image/*" /></label>` : ""}
         <div class="actions"><button type="button" class="btn primary" id="col-save">Save changes</button><button type="button" class="btn danger" id="col-del">Delete</button><span class="muted" id="col-msg"></span></div>
       </div>` : ""}
     <div id="items"></div>
@@ -2528,15 +2564,32 @@ async function collectionPage(id: string, params: string) {
   });
   const dirty = () => { const m = app.querySelector("#col-msg"); if (m) m.textContent = "Unsaved changes."; };
   draw();
+  lazyCovers(app);
   if (!yours) return;
   const msg = $("#col-msg");
+  const avIn = app.querySelector<HTMLInputElement>("#col-avatar-file");
+  if (avIn) avIn.onchange = () => {
+    avatarFile = avIn.files?.[0];
+    if (avatarFile) $("#col-avatar").innerHTML = `<div class="art loaded"><img class="on" src="${URL.createObjectURL(avatarFile)}" alt="" /></div>`;
+    dirty();
+  };
   $<HTMLButtonElement>("#col-save").onclick = async () => {
     const title = $<HTMLInputElement>("#col-title").value.trim();
     if (!title || !items.length) return void (msg.textContent = !title ? "A title is required." : "It needs at least one item; delete it instead.");
+    const key = labelKey(title), renamed = key !== labelKey(c.title), other = names[key];
+    const free = !other || !!here(key) || (other.removed && other.params.startsWith(owner));
+    // a renamed label must take a free name; an old one sharing a taken name can still be edited, unlisted
+    if (label && renamed && !free) return void (msg.textContent = `The label name "${other.name}" is already taken: pick another.`);
     msg.textContent = "Saving...";
     try {
       await updateCollection(id, params, { title, kind: c.kind, about: $<HTMLTextAreaElement>("#col-about").value.trim() || undefined, items }, c.ts);
       await saveLib((l) => l.mine.forEach((x) => { if (x.id === id) x.title = title; }));
+      if (label && free) {
+        msg.textContent = "Saving the label name (a few seconds)...";
+        const avatar = avatarFile ? await putChunk(await makeCover(avatarFile)) : claim?.avatar ?? "";
+        await claimLabel(title, id, params, avatar);
+        if (renamed && claim) await claimLabel(claim.name, id, params, claim.avatar, true); // the old name stays yours, unlisted
+      }
       void collectionPage(id, params);
     } catch (e) { msg.textContent = String((e as Error).message ?? e); }
   };
@@ -2545,6 +2598,7 @@ async function collectionPage(id: string, params: string) {
     msg.textContent = "Deleting...";
     try {
       await deleteCollection(id, params, c.ts);
+      if (claim) await claimLabel(claim.name, id, params, claim.avatar, true);
       await saveLib((l) => (l.mine = l.mine.filter((x) => x.id !== id)));
       location.hash = "#/library";
     } catch (e) { msg.textContent = String((e as Error).message ?? e); }
