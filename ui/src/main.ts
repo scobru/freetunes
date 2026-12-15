@@ -1524,6 +1524,7 @@ async function releasePage(instance: string, params: string, track = -1) {
   try { rel = await loadRelease(instance, params); }
   catch (e) { return void (app.innerHTML = `<p class="err">Could not load the release: ${esc(String(e))}</p><p><a href="#/">← Back</a></p>`); }
   const m = rel.meta, hash = `#/r/${instance}.${params}`;
+  document.body.style.setProperty("--h", String(hueOf(instance))); // tints the page behind the release box
   indexReleaseTracks(instance, params, m);
   void watchRelease(instance).catch(() => {});
 

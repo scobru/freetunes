@@ -8,9 +8,9 @@
   --line: #e3e3df;
   --fg: #262626;
   --muted: #858580;
-  --accent: #1e7a5a; /* FreeTunes green, the one colour on the page */
-  --accent-2: #1e7a5a;
-  --accent-hover: #155c43;
+  --accent: #0d5fa8; /* links and buttons: plain web blue; the logo keeps the green */
+  --accent-2: #0d5fa8;
+  --accent-hover: #0a4a83;
   --danger: #c0392b;
   --grad: var(--accent);
   --radius: 2px;
@@ -23,7 +23,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font: 15px/1.5 "Helvetica Neue", Helvetica, Arial, system-ui, sans-serif;
+  font: 14px/1.45 "Helvetica Neue", Helvetica, Arial, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 a { color: var(--accent); text-decoration: none; }
@@ -1040,3 +1040,47 @@ textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, m
 
 /* Plain text blocks on the album page: no boxes */
 .bc-about-wrap .card.about { border: 0; padding: 0; margin: 0; }
+
+/* ==============================================================
+   Store-page look: the release sits in a box on a background tinted
+   from its cover hue; text column, big cover, narrow artist column.
+   ============================================================== */
+body:has(.bc-album-page) { background: hsl(var(--h, 30) 18% 86%); }
+main:has(.bc-album-page) {
+  --surface: hsl(var(--h, 30) 30% 97%);
+  --surface-2: hsl(var(--h, 30) 25% 92%);
+  background: var(--surface); max-width: 1000px; padding: 18px 30px 40px;
+}
+.bc-title, .hero h1 { font-weight: 400; }
+.bc-title { font-size: 1.85rem; }
+.bc-by { font-size: .95rem; }
+.bc-by b { font-weight: 400; color: var(--accent); }
+.bc-big-play { width: 54px; height: 54px; border-radius: 0; background: #fff; color: #222; border: 1px solid #cfcfca; }
+.bc-big-play:hover { background: #fff; border-color: #222; }
+.bc-seeker { accent-color: #555; }
+.bc-now-title { font-weight: 400; }
+ol.tracks li { padding: 3px 0; font-size: .9rem; }
+ol.tracks .tt { font-weight: 400; }
+.play { width: 22px; height: 22px; border: 0; background: none; }
+.play svg { width: 11px; height: 11px; }
+li.on .play { background: none; color: var(--accent); }
+.rel .art::after {
+  content: ""; position: absolute; left: 10px; bottom: 10px; width: 34px; height: 34px; border-radius: 50%;
+  background: rgba(20, 20, 20, .72) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5 3l8 5-8 5z' fill='%23fff'/%3E%3C/svg%3E") 55% 50% / 14px no-repeat;
+  border: 1.5px solid rgba(255, 255, 255, .8); opacity: .9;
+}
+.rel:hover .art::after { opacity: 1; background-color: #111; }
+.rel b { font-size: .9rem; white-space: normal; }
+.rel small { font-size: .78rem; }
+@media (min-width: 861px) {
+  .bc-album-page { grid-template-columns: minmax(0, 1fr) 330px 140px; gap: 28px; }
+  .bc-sidebar { display: contents; }
+  .bc-main { grid-column: 1; grid-row: 1 / span 3; }
+  .bc-art-container { grid-column: 2; grid-row: 1; }
+  .bc-artist-card, .bc-report-link-wrap { grid-column: 3; }
+  .bc-artist-card { grid-row: 1; padding: 0; font-size: .82rem; }
+  .bc-report-link-wrap { grid-row: 2; }
+  .bc-artist-header { flex-direction: column; align-items: flex-start; }
+  .bc-artist-avatar { width: 140px; height: 140px; border-radius: 0; }
+  .bc-artist-card .share-row { flex-direction: column; align-items: stretch; }
+}
