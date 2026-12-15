@@ -169,6 +169,11 @@ npm run freenet:publish    # later: npm run freenet:update
 
 Back up the signing key file: without it the site can no longer be updated.
 
+## Bot
+
+[`bot/`](bot/README.md) is a small service that runs next to a Freenet node: it reports tracks that already exist on
+MusicBrainz and keeps a copy of releases' audio on its node. Deployed on CapRover from this repository.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
