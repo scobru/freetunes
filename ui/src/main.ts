@@ -76,7 +76,7 @@ const coverUrl = (addr: string) => {
   return p;
 };
 
-/** Cover art: a gradient from the id until the real image loads (see `lazyCovers`). */
+/** Cover art: a flat tint from the id until the real image loads (see `lazyCovers`). */
 const art = (id: string, title: string, cover?: string, cls = "") =>
   `<div class="art ${cls}" style="--h:${hueOf(id)}"><span>${esc((title.trim()[0] ?? "♪"))}</span>${cover ? `<img data-cover="${esc(cover)}" alt="" />` : ""}</div>`;
 
