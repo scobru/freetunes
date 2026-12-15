@@ -76,7 +76,7 @@ const coverUrl = (addr: string) => {
   return p;
 };
 
-/** Cover art: a gradient from the id until the real image loads (see `lazyCovers`). */
+/** Cover art: a flat tint from the id until the real image loads (see `lazyCovers`). */
 const art = (id: string, title: string, cover?: string, cls = "") =>
   `<div class="art ${cls}" style="--h:${hueOf(id)}"><span>${esc((title.trim()[0] ?? "♪"))}</span>${cover ? `<img data-cover="${esc(cover)}" alt="" />` : ""}</div>`;
 
@@ -1524,6 +1524,7 @@ async function releasePage(instance: string, params: string, track = -1) {
   try { rel = await loadRelease(instance, params); }
   catch (e) { return void (app.innerHTML = `<p class="err">Could not load the release: ${esc(String(e))}</p><p><a href="#/">← Back</a></p>`); }
   const m = rel.meta, hash = `#/r/${instance}.${params}`;
+  document.body.style.setProperty("--h", String(hueOf(instance))); // tints the page behind the release box
   indexReleaseTracks(instance, params, m);
   void watchRelease(instance).catch(() => {});
 
