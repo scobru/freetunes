@@ -9,6 +9,7 @@
 An artist publishes a release (cover, title, licence, MP3 tracks) and anyone can stream it. No accounts, no hosting, no payments.
 
 - **Publish**: pick the MP3 or WAV files and an optional cover, choose a licence, tick the rights declaration, publish. Optionally list the release in the public directory.
+- **Create** (`#/create`): make a track without recording anything. Copy a ready prompt into your own LLM, paste its answer back, listen, and publish the result like any MP3 (see [Create](#create-music-from-your-own-llm)).
 - **Edit**: the artist can change title, artist, licence and cover, rename, reorder and remove tracks, and add new ones. The release keeps its address; listeners are told when it changes.
 - **Remove**: the artist can take a release down. It disappears from FreeTunes and from the directory, and the contract is replaced by a signed notice. **This does not erase the audio** (see below).
 - **Stream**: a release page with the cover, track list and a player. Playback starts after the first chunk arrives instead of waiting for the whole file, and you can seek once the track is buffered.
@@ -60,6 +61,16 @@ The ante delegate is shipped in `ui/src/ante-delegate.wasm` and pinned: the page
 
 Tracks are split at MP3 frame boundaries into chunks of about 512 KB, so every chunk is a valid stand-alone stream. The player appends them to a `MediaSource` in order, fetching the next while the current one is appended, and falls back to downloading the whole track when the browser cannot stream `audio/mpeg` that way.
 
+### Create: music from your own LLM
+
+FreeTunes calls no AI service. The prompt (`ui/src/walzerPrompt.ts`) teaches any LLM the subset of [Walzer](https://github.com/DominikScholz/walzer)'s song language that works here, and the person pastes the answer back.
+
+- **The pasted code is untrusted.** It runs in a worker inside its own `sandbox="allow-scripts"` iframe, with a policy that allows no network, and is stopped after 10 seconds. It cannot reach the page, the node or the persona. Only a score (plain data) comes back.
+- The score is rendered in the browser by Walzer's WASM engine (a second worker) and encoded as MP3. **Only the audio is published**, so listeners never run anyone's code.
+- Freenet's page policy blocks other hosts, so the recordings ship with the site in `ui/public/walzer/audio` (about 5.5 MB: drums, piano, marimba, voices and a few more; the piano is Walzer's, mixed down to mono). Walzer's other recorded instruments are refused with a message. All are CC0, Unlicense or MIT; the notices are in `ui/public/walzer`.
+- `walzerjs` is pinned to an exact version because its language still changes. When you update it, run `npm test`: it checks the prompt's example, methods and sounds against the installed version. Copy the new `LICENSE`, `public/THIRD_PARTY_NOTICES.txt` and any changed recordings too.
+- Limits: 6 minutes per track. Rendering and MP3 conversion take some seconds, and the conversion blocks the page meanwhile.
+
 ### Identity: your whoiam persona
 
 There is no FreeTunes account and no key to back up. Your identity is your [whoiam](https://github.com/skandragon/freenet-whoiam) persona, the same one other Freenet apps (FreeNames, FreePolls) use. Sign in once per node on the Identity page:
@@ -79,6 +90,7 @@ Limits: delegations do not expire or get revoked yet (contracts have no clock), 
 | Contracts and delegate | Rust (stable, `wasm32-unknown-unknown`), `freenet-stdlib` 0.8, `serde_json` state, `ed25519-dalek`, `sha2`, `blake3`, and `ante-core` (git, pinned commit, protocol feature off) in the reports contract. Seven contracts and one delegate, in a Cargo workspace. |
 | Node | [Freenet](https://freenet.org) (`freenet`, `fdev` for publishing), served to the browser through the node's web container (sandboxed iframe, WebSocket to the node). |
 | UI | TypeScript 5, Vite 6, no framework (plain DOM and a hash router). `@freenetorg/freenet-stdlib` 0.4 (WebSocket API; delegate requests go through `sendRequest`, the SDK has no method), `@noble/ed25519` 2, `@noble/hashes` 2 (blake3, sha256). |
+| Music creation | `walzerjs` 0.2.0 (MIT): the song compiler and the WASM engine. |
 | Vendored | `ui/src/cbor.ts` from ante (minimal CBOR codec, MIT or Apache-2.0; only its Reader constructor was rewritten) and `ui/src/ante-delegate.wasm` (the published ante delegate, hash-pinned). |
 | External flows | whoiam "sign in with whoiam" for persona linking; ante for report anti-spam. |
 | Streaming | MP3 split at frame boundaries, `MediaSource` Extensions. |
