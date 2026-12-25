@@ -990,6 +990,11 @@ code {
 }
 textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; }
 
+/* Create page */
+.codebox { max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; }
+.pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#listen { width: 100%; }
+
 /* Responsive tweaks */
 @media (max-width: 860px) {
   .bc-album-page { grid-template-columns: 1fr; }

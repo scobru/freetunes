@@ -1,6 +1,7 @@
 import "./style.css";
 import { peaksOf, readTags, wavePath } from "./tags";
 import { unzip } from "./zip";
+import { buildFix, buildPrompt, extractCode } from "./walzerPrompt";
 import {
   APP_PATH_HEX, blockReleases, createLocalIdentity, deleteRelease, finishSignIn, flushKnown, officialViso, fmtTime, getChunk,
   isRemoved, LICENSES, listRelease, loadComments, loadDirectory, loadRelease, makeCover, onRemoteChange, peekIdentity, personaName, publishRelease,
@@ -34,18 +35,19 @@ const ICON_LINK = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 9.5
 const ICON_PAUSE = `<svg class="pause-ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h3.5v13H3zM9.5 1.5H13v13H9.5z"/></svg>`;
 
 // ---------------- route ----------------
-// route: #/ explore | #/artists | #/search[/<query>] | #/publish | #/identity | #/r/<id>.<params>[/<track index>] | #/edit/<id>.<params> | #/a/<owner key> artist | #/admin
+// route: #/ explore | #/artists | #/search[/<query>] | #/create | #/publish | #/identity | #/r/<id>.<params>[/<track index>] | #/edit/<id>.<params> | #/a/<owner key> artist | #/admin
 function route() {
   // inside the Freenet container, keep the address bar in sync so the URL is shareable
   if (window.parent !== window) parent.postMessage({ __freenet_shell__: true, type: "hash", hash: location.hash || "#/" }, "*");
   const h = location.hash;
   const q = new URLSearchParams(location.search);
   if (q.has("viso") || q.has("whoiam")) return signInCallback(q);
-  const here = h === "#/publish" ? "publish" : h === "#/identity" ? "identity" : h === "#/artists" ? "artists" : h === "#/library" ? "library" : h === "#/labels" ? "labels" : h.startsWith("#/radio") ? "radio" : h === "" || h === "#/" ? "explore" : "";
+  const here = h === "#/publish" ? "publish" : h === "#/create" ? "create" : h === "#/identity" ? "identity" : h === "#/artists" ? "artists" : h === "#/library" ? "library" : h === "#/labels" ? "labels" : h.startsWith("#/radio") ? "radio" : h === "" || h === "#/" ? "explore" : "";
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((a) => a.toggleAttribute("aria-current", a.dataset.nav === here));
   window.scrollTo(0, 0);
 
   if (h === "#/publish") return publishPage();
+  if (h === "#/create") return createPage();
   if (h === "#/identity") return identityPage();
   if (h === "#/admin") return admin();
   if (h === "#/artists") return artistsPage();
@@ -1281,6 +1283,7 @@ async function releaseForm(existing?: Release) {
       <ol id="tracklist"></ol>
       <label class="drop" id="drop"><input id="files" type="file" accept=".mp3,audio/mpeg,.wav,audio/wav,audio/x-wav,.zip,application/zip" multiple />
         <b>Drop MP3 or WAV files, or a ZIP of them, here</b><br /><small>or click to choose</small></label>
+      ${edit ? "" : `<p class="muted"><small>No recording? <a href="#/create">Create a track with your AI assistant</a>.</small></p>`}
       <label class="field"><span>Or import a ZIP from a link <small class="muted">(TuneCamp's "Export to FreeTunes" link, or any direct ZIP link)</small></span><input id="zipurl" type="url" placeholder="https://..." spellcheck="false" /></label>
       <div class="actions"><button id="zipgo" type="button">Import</button></div>
     </div>
@@ -1375,6 +1378,7 @@ async function releaseForm(existing?: Release) {
     added.sort((a, b) => (a.track ?? 1e9) - (b.track ?? 1e9)).forEach((a) => items.push(a.item));
     drawTracks();
   };
+  if (!edit && createdTrack) { void addFiles([createdTrack]); createdTrack = undefined; }
   $<HTMLInputElement>("#files").onchange = (e) => { addFiles(Array.from((e.target as HTMLInputElement).files ?? [])); (e.target as HTMLInputElement).value = ""; };
   $("#zipgo").onclick = async () => {
     const url = $<HTMLInputElement>("#zipurl").value.trim();
@@ -2014,6 +2018,97 @@ function confirmRemoval(rel: Release) {
 }
 
 // ---------------- identity ----------------
+// ---------------- create: a track from the person's own LLM, through Walzer ----------------
+const draft = { wish: "", code: "" }; // survives leaving the page, not a reload
+/** The track made on the create page, on its way to the publish form. */
+let createdTrack: File | undefined;
+
+/** Copy text. Not navigator.clipboard: Freenet's sandboxed iframe is not allowed to use it. */
+function copyText(text: string, btn: HTMLButtonElement) {
+  const t = document.createElement("textarea"), label = btn.textContent;
+  t.value = text;
+  document.body.append(t);
+  t.select();
+  btn.textContent = document.execCommand("copy") ? "Copied!" : "Could not copy";
+  t.remove();
+  btn.focus();
+  btn.disabled = true; // so a second click cannot store "Copied!" as the label
+  setTimeout(() => { btn.textContent = label; btn.disabled = false; }, 2000);
+}
+
+function createPage() {
+  app.innerHTML = `
+    <h1>Create a track</h1>
+    <p class="muted">Make original music without playing an instrument: your own AI assistant (ChatGPT, Claude, Gemini or any other) writes the song as code, and FreeTunes plays it.</p>
+    <div class="card">
+      <h2>1. Ask your AI</h2>
+      <label class="field"><span>What should it sound like? (optional)</span>
+        <textarea id="wish" rows="3" maxlength="1000" placeholder="A calm lo-fi beat for a rainy evening, soft piano, about 80 bpm">${esc(draft.wish)}</textarea></label>
+      <div class="actions"><button id="copy" type="button" class="primary">Copy the prompt</button><span class="muted">then paste it into your AI</span></div>
+      <details><summary>See the prompt</summary><pre id="prompt" class="codebox" tabindex="0"></pre></details>
+    </div>
+    <div class="card">
+      <h2>2. Paste its answer</h2>
+      <label class="field"><span>The AI's answer</span>
+        <textarea id="code" rows="10" spellcheck="false" placeholder="Paste the whole answer or only the code">${esc(draft.code)}</textarea></label>
+      <div class="actions"><button id="render" type="button" class="primary">Make the track</button><span id="cmsg" class="muted" role="status"></span></div>
+      <div id="problem" class="notice" hidden><p id="ptext" class="pre"></p><button id="fix" type="button">Copy the problem for your AI</button></div>
+    </div>
+    <div class="card" id="result" hidden>
+      <h2 id="rtitle"></h2>
+      <audio id="listen" controls></audio>
+      <div class="actions"><button id="use" type="button" class="primary">Publish this track</button><a id="save" class="btn">Download MP3</a></div>
+      <p class="muted"><small>Only the audio is published, not the code. Not happy with it? Tell your AI what to change and paste the new answer.</small></p>
+    </div>
+    <p class="muted"><small>Music engine: <a href="https://github.com/DominikScholz/walzer" target="_blank" rel="noopener noreferrer">Walzer</a> (MIT), with CC0, Unlicense and MIT sounds.</small></p>`;
+
+  const wish = $<HTMLTextAreaElement>("#wish"), code = $<HTMLTextAreaElement>("#code"), go = $<HTMLButtonElement>("#render");
+  const showPrompt = () => ($("#prompt").textContent = buildPrompt(wish.value));
+  showPrompt();
+  wish.oninput = () => { draft.wish = wish.value; showPrompt(); };
+  code.oninput = () => (draft.code = code.value);
+  $("#copy").onclick = (e) => copyText(buildPrompt(wish.value), e.currentTarget as HTMLButtonElement);
+
+  const problem = (text: string) => {
+    $("#problem").hidden = !text;
+    $("#ptext").textContent = text;
+    $("#fix").onclick = (e) => copyText(buildFix(text), e.currentTarget as HTMLButtonElement);
+  };
+  go.onclick = async () => {
+    const msg = $("#cmsg"), result = $("#result"), source = extractCode(code.value);
+    const step = (t: string) => (msg.textContent = t);
+    problem("");
+    if (!source) return void step("Paste your AI's answer first.");
+    $<HTMLAudioElement>("#listen").pause();
+    result.hidden = true;
+    go.disabled = true;
+    try {
+      const song = await (await import("./walzer")).renderSong(source, step);
+      step("Converting to MP3...");
+      const file = await toMp3(song.audio, `${song.title}.wav`);
+      if (!result.isConnected) return; // the person left the page
+      const url = URL.createObjectURL(file);
+      $("#rtitle").textContent = song.title;
+      $<HTMLAudioElement>("#listen").src = url;
+      Object.assign($<HTMLAnchorElement>("#save"), { href: url, download: file.name });
+      $("#use").onclick = async () => {
+        if (!(await peekIdentity())) return void step("You are not signed in, and signing in reloads this page. Download the MP3, sign in on the Identity page, then add the file on the Publish page.");
+        createdTrack = file;
+        location.hash = "#/publish";
+      };
+      result.hidden = false;
+      problem(song.warnings.join("\n"));
+      step("Ready.");
+    } catch (e) {
+      if (!result.isConnected) return;
+      step("");
+      problem((e as Error).message);
+    } finally {
+      go.disabled = false;
+    }
+  };
+}
+
 async function publishPage() {
   if (await peekIdentity()) return releaseForm();
   app.innerHTML = `
