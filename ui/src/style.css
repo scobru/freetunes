@@ -994,6 +994,10 @@ textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, m
 .codebox { max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; }
 .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #listen { width: 100%; }
+#studio { margin: 24px 0; scroll-margin-top: 70px; }
+/* wider than the page column: the studio needs the room */
+#deck { width: min(1400px, 100vw - 40px); margin-left: 50%; transform: translateX(-50%); }
+#deck iframe { display: block; width: 100%; height: min(760px, 92vh); border: 0; border-radius: 6px; background: #0b0c0e; }
 
 /* Responsive tweaks */
 @media (max-width: 860px) {

@@ -1,0 +1,211 @@
+diff --git a/src/backends/wasm.ts b/src/backends/wasm.ts
+index 8b4ce0a..00c6f76 100644
+--- a/src/backends/wasm.ts
++++ b/src/backends/wasm.ts
+@@ -3,6 +3,7 @@
+ // number of the pass, hands live edits over at the next bar line, and completes jumps
+ // with the echoes and reverb that ring at the target (tail.worker.ts).
+ 
++import TailWorker from "./tail.worker.ts?worker&inline";
+ import { barSeconds, type ScoreV2 } from "../score/types.ts";
+ import type { SampleData } from "./assets.ts";
+ import type { TailReply, TailRequest } from "./tail.worker.ts";
+@@ -238,9 +239,7 @@ export class WasmPlayer {
+       if (epoch !== this.epoch || !node || context !== this.context)
+         throw new Error("Superseded");
+       if (!this.tails) {
+-        this.tails = new Worker(new URL("./tail.worker.js", import.meta.url), {
+-          type: "module",
+-        });
++        this.tails = new TailWorker();
+         this.tails.onmessage = ({ data }: MessageEvent<TailReply>) => {
+           if (data.type === "error") this.tailSent.clear();
+           else if (data.id === this.epoch)
+diff --git a/src/ui/arrangement.ts b/src/ui/arrangement.ts
+index 0d1e48b..9405e4f 100644
+--- a/src/ui/arrangement.ts
++++ b/src/ui/arrangement.ts
+@@ -1,3 +1,4 @@
++import WaveformWorker from "../../web/waveform.worker.ts?worker&inline";
+ import {
+   intensityGain,
+   type SongView as Score,
+@@ -565,10 +566,7 @@ export class Arrangement {
+       this.workers.length < Math.min(this.workerLimit, score.tracks.length)
+     ) {
+       const index = this.workers.length;
+-      const worker = new Worker(
+-        new URL("../../web/waveform.worker.ts", import.meta.url),
+-        { type: "module", name: `waveform-${index}` },
+-      );
++      const worker = new WaveformWorker({ name: `waveform-${index}` });
+       this.workers.push(worker);
+       this.sent.push(new Map());
+       worker.onmessage = ({ data }) => {
+@@ -616,6 +614,8 @@ export class Arrangement {
+         score,
+         samples,
+         tracks,
++        // An inline worker has no address to resolve this against.
++        engine: new URL("engine/music-engine.wasm", document.baseURI).href,
+         cacheLimit: Math.floor((8 * 1024 * 1024) / this.workerLimit),
+       });
+     });
+diff --git a/vite.config.ts b/vite.config.ts
+index 22f55d4..3da5f84 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -76,6 +76,6 @@ export default defineConfig({
+     target: "es2022",
+     chunkSizeWarningLimit: 900,
+     // The editor, and a page that plays a song through the library as an app would.
+-    rollupOptions: { input: ["index.html", "embed.html"] },
++    rollupOptions: { input: ["index.html"] },
+   },
+ });
+diff --git a/web/main.ts b/web/main.ts
+index 91fa454..d00ceb8 100644
+--- a/web/main.ts
++++ b/web/main.ts
+@@ -44,6 +44,7 @@ import { SandboxedCompiler } from "./sandbox.ts";
+ import { audioFolder } from "./audio.ts";
+ import { icons } from "./icons.ts";
+ import { setPlayback } from "../src/ui/notation-help.ts";
++import RenderWorker from "./render.worker.ts?worker&inline";
+ 
+ // Full-color track inks on near-black, stepping round the hue circle so neighbors differ.
+ const colors = [
+@@ -311,7 +312,7 @@ let score: SongView | undefined,
+     savedIntensity >= 0 &&
+     savedIntensity <= 1
+       ? savedIntensity
+-      : 0.7,
++      : 1, // FreeTunes publishes every layer
+   currentExample = startExample(),
+   generation = 0,
+   lastClock = "",
+@@ -339,6 +340,11 @@ function saveSession() {
+   } catch {}
+ }
+ 
++/** To the FreeTunes page around this frame. Its origin is opaque, so there is none to name. */
++function tellHost(message: object) {
++  parent.postMessage({ walzer: message }, "*");
++}
++
+ type StatusKind = "idle" | "busy" | "playing" | "error";
+ const status = (text: string, kind: StatusKind = "idle") => {
+   $("status").textContent = text;
+@@ -366,7 +372,6 @@ function warningText(warnings: readonly string[]) {
+ const loader = new AssetLoader({
+   base: import.meta.env.BASE_URL,
+   decode: decodeWithWebAudio,
+-  cache: "walzer-samples",
+   audio: audioFolder,
+ });
+ const progressText = (p: LoadProgress) =>
+@@ -391,8 +396,7 @@ async function withSamples(
+     }
+   });
+   const prepared = prepareScore(compiled, loaded);
+-  if (prepared.missing.length)
+-    console.warn("Samples not loaded:", prepared.failed);
++  tellHost({ missing: prepared.missing });
+   return prepared;
+ }
+ /**
+@@ -488,6 +492,7 @@ function edited() {
+   const example = exampleById(currentExample);
+   const text = editor.text();
+   const dirty = !!example && text !== example.source;
++  tellHost({ code: text });
+   dirty ? drafts.set(currentExample, text) : drafts.delete(currentExample);
+   saveSession();
+   setDirty(dirty);
+@@ -527,6 +532,7 @@ function setCompileState(
+                 ? "error · still playing last"
+                 : "error"
+               : "";
++  if (state !== "pending") tellHost({ state, error });
+   const strip = $("editor-error");
+   strip.hidden = state !== "error";
+   if (error) strip.textContent = error;
+@@ -1561,9 +1567,6 @@ document.addEventListener("keydown", (e) => {
+           ? Math.max(0, Math.ceil(at / bar - 0.05) - 1) * bar
+           : (Math.floor(at / bar + 0.05) + 1) * bar;
+     seekTo(score.loop && next >= length - 1e-6 ? 0 : next);
+-  } else if ((e.key === "o" || e.key === "O") && !library.open) {
+-    e.preventDefault();
+-    openLibrary();
+   } else if ((e.key === "e" || e.key === "E") && !library.open) {
+     e.preventDefault();
+     toggleCode();
+@@ -1635,9 +1638,7 @@ $<HTMLButtonElement>("export-wav").onclick = () =>
+     status("Rendering WAV…", "busy");
+     const module = await wasmModule();
+     renderWorker?.terminate();
+-    const worker = new Worker(new URL("./render.worker.ts", import.meta.url), {
+-      type: "module",
+-    });
++    const worker = new RenderWorker();
+     renderWorker = worker;
+     const json = new TextEncoder().encode(JSON.stringify(prepared.score));
+     const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+@@ -1681,5 +1682,13 @@ window.addEventListener("beforeunload", () => {
+ setPlayButton("idle");
+ intensityInput.value = String(Math.round(intensity * 100));
+ intensityInput.dispatchEvent(new Event("input"));
+-if (examples.length) void choose(currentExample);
+-else status("No examples found in examples/*.music.js.", "error");
++// Embedded in FreeTunes: the page sends the song, this frame reports edits and compile results.
++addEventListener("message", ({ source, data }) => {
++  if (source !== parent || typeof data?.song !== "string") return;
++  stop();
++  arrangement.resetMix();
++  editor.setText(data.song);
++  setDirty(false);
++  void preview();
++});
++tellHost({ ready: true });
+diff --git a/web/style.css b/web/style.css
+index e597ecc..64331a2 100644
+--- a/web/style.css
++++ b/web/style.css
+@@ -2228,3 +2228,11 @@ body.is-playing .tape-live {
+   color: #0b0c0f;
+   background: var(--track);
+ }
++
++/* Embedded in FreeTunes: its page has the title, the export and the credits, and publishes at full intensity. */
++.topbar,
++.intensity,
++#revert,
++#dirty {
++  display: none !important;
++}
+diff --git a/web/waveform.worker.ts b/web/waveform.worker.ts
+index f6e9f61..3c23da5 100644
+--- a/web/waveform.worker.ts
++++ b/web/waveform.worker.ts
+@@ -14,6 +14,7 @@ type Request = {
+   samples: Record<string, SampleData>;
+   tracks: number[];
+   cacheLimit: number;
++  engine: string;
+ };
+ let pending: Request | undefined,
+   running = false,
+@@ -36,11 +37,11 @@ self.onmessage = ({ data }: MessageEvent<Request>) => {
+ async function drain() {
+   running = true;
+   while (pending) {
+-    const { id, score, tracks, cacheLimit } = pending;
++    const { id, score, tracks, cacheLimit, engine } = pending;
+     pending = undefined;
+     const started = performance.now();
+     try {
+-      module ??= fetch(`${import.meta.env.BASE_URL}engine/music-engine.wasm`)
++      module ??= fetch(engine)
+         .then(async (response) => {
+           if (!response.ok)
+             throw new Error("Could not load waveform renderer.");
