@@ -1,0 +1,1 @@
+var e=[`fluid`,`vcsl`,`dirt`,`machines`],t={};function n(){return t}function r(n){for(let r of e){let e=n[r];e&&!t[r]&&(t[r]=e)}}var i={};function a(){return i}function o(e){Object.assign(i,e)}var s=t=>e.includes(t);export{a,r as i,s as n,n as o,o as r,e as t};

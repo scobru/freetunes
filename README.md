@@ -9,7 +9,7 @@
 An artist publishes a release (cover, title, licence, MP3 tracks) and anyone can stream it. No accounts, no hosting, no payments.
 
 - **Publish**: pick the MP3 or WAV files and an optional cover, choose a licence, tick the rights declaration, publish. Optionally list the release in the public directory.
-- **Create** (`#/create`): make a track without recording anything. Copy a ready prompt into your own LLM, paste its answer back, listen, and publish the result like any MP3 (see [Create](#create-music-from-your-own-llm)).
+- **Create** (`#/create`): make a track without recording anything. Copy a ready prompt into your own LLM, paste its answer back, listen to it and edit it live in the studio, and publish the result like any MP3 (see [Create](#create-music-from-your-own-llm)).
 - **Edit**: the artist can change title, artist, licence and cover, rename, reorder and remove tracks, and add new ones. The release keeps its address; listeners are told when it changes.
 - **Remove**: the artist can take a release down. It disappears from FreeTunes and from the directory, and the contract is replaced by a signed notice. **This does not erase the audio** (see below).
 - **Stream**: a release page with the cover, track list and a player. Playback starts after the first chunk arrives instead of waiting for the whole file, and you can seek once the track is buffered.
@@ -69,6 +69,7 @@ FreeTunes calls no AI service. The prompt (`ui/src/walzerPrompt.ts`) teaches any
 - The score is rendered in the browser by Walzer's WASM engine (a second worker) and encoded as MP3. **Only the audio is published**, so listeners never run anyone's code.
 - Freenet's page policy blocks other hosts, so the recordings ship with the site in `ui/public/walzer/audio` (about 5.5 MB: drums, piano, marimba, voices and a few more; the piano is Walzer's, mixed down to mono). Walzer's other recorded instruments are refused with a message. All are CC0, Unlicense or MIT; the notices are in `ui/public/walzer`.
 - `walzerjs` is pinned to an exact version because its language still changes. When you update it, run `npm test`: it checks the prompt's example, methods and sounds against the installed version. Copy the new `LICENSE`, `public/THIRD_PARTY_NOTICES.txt` and any changed recordings too.
+- **The studio is Walzer's own editor** (live code, timeline, mixer, visualizer), built from a pinned commit with a small patch into `ui/public/walzer/editor`. Rebuild it with `scripts/walzer-editor.sh`; the changes are in `scripts/walzer-editor.patch`. It runs in its own sandboxed frame and exchanges only messages with the page. Mute and solo are for listening only and are not published. When you update `walzerjs`, move the pinned commit too, so both read the same language.
 - Limits: 6 minutes per track. Rendering and MP3 conversion take some seconds, and the conversion blocks the page meanwhile.
 
 ### Identity: your whoiam persona

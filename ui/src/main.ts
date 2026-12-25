@@ -2019,7 +2019,7 @@ function confirmRemoval(rel: Release) {
 
 // ---------------- identity ----------------
 // ---------------- create: a track from the person's own LLM, through Walzer ----------------
-const draft = { wish: "", code: "" }; // survives leaving the page, not a reload
+const draft = { wish: "", answer: "", song: "" }; // survives leaving the page, not a reload
 /** The track made on the create page, on its way to the publish form. */
 let createdTrack: File | undefined;
 
@@ -2050,7 +2050,13 @@ function createPage() {
     <div class="card">
       <h2>2. Paste its answer</h2>
       <label class="field"><span>The AI's answer</span>
-        <textarea id="code" rows="10" spellcheck="false" placeholder="Paste the whole answer or only the code">${esc(draft.code)}</textarea></label>
+        <textarea id="code" rows="6" spellcheck="false" placeholder="Paste the whole answer or only the code">${esc(draft.answer)}</textarea></label>
+      <div class="actions"><button id="open" type="button" class="primary">Open in the studio</button><span id="omsg" class="muted" role="status"></span></div>
+    </div>
+    <div id="studio" hidden>
+      <h2>3. Listen and edit</h2>
+      <p class="muted">Press Play. Drag clips, move the gain sliders or change the code while it plays: every edit takes over at the next bar. Mute and solo are only for listening.</p>
+      <div id="deck"></div>
       <div class="actions"><button id="render" type="button" class="primary">Make the track</button><span id="cmsg" class="muted" role="status"></span></div>
       <div id="problem" class="notice" hidden><p id="ptext" class="pre"></p><button id="fix" type="button">Copy the problem for your AI</button></div>
     </div>
@@ -2058,7 +2064,7 @@ function createPage() {
       <h2 id="rtitle"></h2>
       <audio id="listen" controls></audio>
       <div class="actions"><button id="use" type="button" class="primary">Publish this track</button><a id="save" class="btn">Download MP3</a></div>
-      <p class="muted"><small>Only the audio is published, not the code. Not happy with it? Tell your AI what to change and paste the new answer.</small></p>
+      <p class="muted"><small>Only the audio is published, not the code. Not happy with it? Edit it in the studio, or tell your AI what to change and paste the new answer.</small></p>
     </div>
     <p class="muted"><small>Music engine: <a href="https://github.com/DominikScholz/walzer" target="_blank" rel="noopener noreferrer">Walzer</a> (MIT), with CC0, Unlicense and MIT sounds.</small></p>`;
 
@@ -2066,7 +2072,7 @@ function createPage() {
   const showPrompt = () => ($("#prompt").textContent = buildPrompt(wish.value));
   showPrompt();
   wish.oninput = () => { draft.wish = wish.value; showPrompt(); };
-  code.oninput = () => (draft.code = code.value);
+  code.oninput = () => (draft.answer = code.value);
   $("#copy").onclick = (e) => copyText(buildPrompt(wish.value), e.currentTarget as HTMLButtonElement);
 
   const problem = (text: string) => {
@@ -2074,11 +2080,46 @@ function createPage() {
     $("#ptext").textContent = text;
     $("#fix").onclick = (e) => copyText(buildFix(text), e.currentTarget as HTMLButtonElement);
   };
+
+  // Walzer's own editor (see scripts/walzer-editor.sh) in a frame that cannot reach this page: only messages cross.
+  let studio: HTMLIFrameElement | undefined, broken = "", missing = "";
+  const openStudio = () => {
+    $("#studio").hidden = false;
+    if (studio) return studio.contentWindow!.postMessage({ song: draft.song }, "*");
+    studio = document.createElement("iframe");
+    studio.sandbox.add("allow-scripts");
+    studio.allow = "autoplay";
+    studio.title = "Walzer studio";
+    studio.src = "walzer/editor/index.html?__sandbox=1"; // the query makes a Freenet node serve it as a frame
+    $("#deck").append(studio);
+  };
+  const fromStudio = (e: MessageEvent) => {
+    if (!$("#deck")?.isConnected) return removeEventListener("message", fromStudio); // the person left the page
+    const m = e.data?.walzer;
+    if (!studio || e.source !== studio.contentWindow || !m) return;
+    if (m.ready) studio.contentWindow!.postMessage({ song: draft.song }, "*");
+    if (typeof m.code === "string") draft.song = m.code;
+    if (m.state) broken = m.state === "error" ? String(m.error).slice(0, 500) : "";
+    if (Array.isArray(m.missing)) missing = m.missing.length ? `These sounds are not available in FreeTunes: ${[...new Set(m.missing.map(String))].join(", ").slice(0, 300)}.` : "";
+    if (m.state || m.missing) problem(broken || missing);
+  };
+  addEventListener("message", fromStudio);
+  $("#open").onclick = () => {
+    const song = extractCode(code.value);
+    $("#omsg").textContent = song ? "" : "Paste your AI's answer first.";
+    if (!song) return;
+    draft.song = song;
+    problem("");
+    $("#result").hidden = true;
+    openStudio();
+    $("#studio").scrollIntoView({ behavior: "smooth" });
+  };
+  if (draft.song) openStudio();
+
   go.onclick = async () => {
-    const msg = $("#cmsg"), result = $("#result"), source = extractCode(code.value);
+    const msg = $("#cmsg"), result = $("#result"), source = draft.song;
     const step = (t: string) => (msg.textContent = t);
     problem("");
-    if (!source) return void step("Paste your AI's answer first.");
     $<HTMLAudioElement>("#listen").pause();
     result.hidden = true;
     go.disabled = true;
