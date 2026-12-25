@@ -1,9 +1,9 @@
 // Run with: node --test src/walzer.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { compileProgram, evaluate } from "walzerjs";
-import { buildPrompt, EXAMPLE, extractCode, MAX_SECONDS, SOUNDS } from "./walzerPrompt.ts";
+import { buildPrompt, EXAMPLE, extractCode, MAX_SECONDS, REFERENCE, SOUNDS } from "./walzerPrompt.ts";
 
 const compile = (code: string) => {
   const r = compileProgram(evaluate(code));
@@ -39,4 +39,10 @@ test("extractCode finds the song in an LLM's answer", () => {
   assert.equal(extractCode("Here you go:\n```js\nexport default song({}, {});\n```\nEnjoy!"), "export default song({}, {});");
   assert.equal(extractCode("```sh\nnpm i\n```\n```javascript\nsong({}, {})\n```"), "song({}, {})");
   assert.equal(extractCode("  export default song({}, {});\n"), "export default song({}, {});");
+});
+
+test("the prompt links the reference of the commit the studio is built from", () => {
+  const commit = /^COMMIT=(\w+)$/m.exec(readFileSync(new URL("../../scripts/walzer-editor.sh", import.meta.url), "utf8"))![1];
+  assert.ok(REFERENCE.includes(`/${commit}`));
+  assert.ok(buildPrompt("").includes(REFERENCE));
 });

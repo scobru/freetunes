@@ -11,6 +11,9 @@ export const SOUNDS = {
 
 export const MAX_SECONDS = 360;
 
+/** Walzer's language reference, at the commit the studio is built from (scripts/walzer-editor.sh): move both together. */
+export const REFERENCE = "https://raw.githubusercontent.com/DominikScholz/walzer/45fb9de26cd9ab716c5fda67b9acb0ff6dddb4ea/docs/API.md";
+
 export const EXAMPLE = `import { chord, degree, note, rand, sine, song, sound } from "walzerjs";
 
 const changes = "<Am7 Fmaj7 Cmaj7 G>";
@@ -38,7 +41,8 @@ ${wish.trim() || "Ask me in one short message about genre, mood and tempo, then 
 ## Rules
 - Answer with ONE JavaScript code block that holds the whole song, and nothing else that is code.
 - Compose something new. Do not reproduce or imitate the melody of an existing song.
-- Use only the functions, methods and sounds listed below. Walzer is NOT Strudel or Tidal: do not use names you remember from them (no s(), n(), setcps(), $:).
+- Full language reference: ${REFERENCE} - read it first if you can open links. If you cannot, what follows is enough.
+- Use only functions and methods from this message or that reference, and only the sounds listed below: the reference names more sounds, but they do not play here. Walzer is NOT Strudel or Tidal: do not use names you remember from them (no s(), n(), setcps(), $:).
 - No samples(), no .bank(), no network, no other imports.
 - Length: 2 to 3 minutes. Seconds = bars * 240 / bpm, and at most ${MAX_SECONDS}. At most 32 tracks.
 - Give it a real arrangement with .during(): intro, build, main part, break, ending. Vary the melody between sections.
@@ -84,7 +88,7 @@ ${EXAMPLE}
 
 /** What to send back to the LLM when its song did not work. */
 export const buildFix = (problem: string) =>
-  `The Walzer song did not work:\n\n${problem}\n\nFix it using only the functions, methods and sounds from my first message, and answer with the whole corrected song in one JavaScript code block.`;
+  `The Walzer song did not work:\n\n${problem}\n\nFix it using only what my first message allows, and answer with the whole corrected song in one JavaScript code block.`;
 
 /** The song in a pasted answer: the fenced block that holds a `song(` call, or the text itself when nothing is fenced. */
 export function extractCode(text: string): string {
