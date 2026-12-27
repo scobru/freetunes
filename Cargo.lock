@@ -526,6 +526,7 @@ dependencies = [
 name = "freetunes-directory"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "ed25519-dalek",
  "freenet-stdlib",
  "hex",
@@ -550,6 +551,7 @@ dependencies = [
 name = "freetunes-labels"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "ed25519-dalek",
  "freenet-stdlib",
  "hex",
@@ -577,11 +579,13 @@ version = "0.1.0"
 dependencies = [
  "ante-core",
  "blake3",
+ "bs58",
  "ed25519-dalek",
  "freenet-stdlib",
  "hex",
  "serde",
  "serde_json",
+ "whoiam-delegation",
 ]
 
 [[package]]

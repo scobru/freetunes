@@ -17,8 +17,8 @@ const NODE_WS = env.FREENET_WS || "ws://127.0.0.1:7509/v1/contract/command";
 const DATA = env.DATA_DIR || "./data";
 const POLL_MS = Number(env.POLL_MS || 60_000);
 // Ids are the contracts' instance ids (ui wasm).
-const FT_DIRECTORY = env.FT_DIRECTORY || "EUaPiZR7q2yEbsi18Za8yUudza65G85HkVaQVBHQiRyr";
-const FT_REPORTS = env.FT_REPORTS || "5LW4BkZeeiGqiBkDXtecVG1FGvGLCKBaPMp6gmnXF98v";
+const FT_DIRECTORY = env.FT_DIRECTORY || "HSd7J53cUMHhakraWyMhWgdPQo3wNhYb6Z4UNx67Bpw";
+const FT_REPORTS = env.FT_REPORTS || "2rkGgpjMYSqDg4vnhftCfdqWEVSDjCRS9x5nVdeVwgia";
 // MusicBrainz check: off unless FT_CHECK is set.
 const FT_CHECK = !!env.FT_CHECK;
 const FT_POLL_MS = Number(env.FT_POLL_MS || 30 * 60_000);

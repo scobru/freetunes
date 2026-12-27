@@ -76,6 +76,7 @@ export interface DirEntry {
 export interface BlocklistState {
   ts: number;
   list: string[];
+  owners?: string[];
   sig: string;
   cert?: Cert;
   signer?: string;
@@ -340,6 +341,8 @@ export const officialWhoiam = officialViso;
 const LINK_MAX_AGE_MS = 10 * 60 * 1000;
 /** Our own address without query or hash: Viso binds its proof to it. */
 export const linkBase = () => `${location.protocol}//${location.host}${APP_PATH}`;
+/** Canonical local-node base for contract web paths so delegation certs pass local-origin checks on every node. */
+export const canonicalBase = () => (/^\/v[12]\/contract\/web\//.test(APP_PATH) ? `http://127.0.0.1:7509${APP_PATH}` : linkBase());
 
 /** Where to send the user to sign in. Remembers the one-time challenge in the delegate store. */
 export async function startSignIn(visoUrl: string): Promise<string> {
@@ -351,7 +354,9 @@ export async function startSignIn(visoUrl: string): Promise<string> {
   await storePut("signin-pending", challenge);
   await storePut("viso-url", u.origin + u.pathname);
   await storePut("whoiam-url", u.origin + u.pathname);
-  return `${u.origin}${u.pathname}?connect=v1&challenge=${challenge}&return=${encodeURIComponent(linkBase())}`;
+  const canon = canonicalBase();
+  const baseParam = canon !== linkBase() ? `&base=${encodeURIComponent(canon)}` : "";
+  return `${u.origin}${u.pathname}?connect=v1&challenge=${challenge}&return=${encodeURIComponent(linkBase())}${baseParam}`;
 }
 
 /** Handle Viso's callback: check challenge, freshness and signature, then keep the delegation. Returns the persona. */
@@ -360,10 +365,20 @@ export async function finishSignIn(q: URLSearchParams): Promise<string> {
   const pending = await storeGet("signin-pending");
   await storePut("signin-pending", ""); // one use: burn it whatever happens next
   const persona = q.get("pk") ?? "";
-  const cert: Cert = { base: linkBase(), challenge: q.get("challenge") ?? "", ts: Number(q.get("ts")), sig: q.get("sig") ?? "" };
-  if (!pending || cert.challenge !== pending) throw new Error("This sign-in is unknown or was already used. Start again from the Identity page.");
-  if (!Number.isFinite(cert.ts) || Math.abs(Date.now() - cert.ts) > LINK_MAX_AGE_MS) throw new Error("The proof is too old or its clock is off. Start again.");
-  if (!(await verifyProof({ ...cert, pk: persona }))) throw new Error("Viso signature does not verify.");
+  const challenge = q.get("challenge") ?? "";
+  const ts = Number(q.get("ts"));
+  const sig = q.get("sig") ?? "";
+  if (!pending || challenge !== pending) throw new Error("This sign-in is unknown or was already used. Start again from the Identity page.");
+  if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > LINK_MAX_AGE_MS) throw new Error("The proof is too old or its clock is off. Start again.");
+  const candidates = [...new Set([canonicalBase(), linkBase()])];
+  let cert: Cert | undefined;
+  for (const base of candidates) {
+    if (await verifyProof({ base, challenge, ts, sig, pk: persona })) {
+      cert = { base, challenge, ts, sig };
+      break;
+    }
+  }
+  if (!cert) throw new Error("Viso signature does not verify.");
   await storePut("session", JSON.stringify({ persona, cert }));
   return persona;
 }
@@ -373,7 +388,7 @@ export async function createLocalIdentity(secretHex?: string): Promise<string> {
   const sk = secretHex?.replace(/\s/g, "").toLowerCase() || hex(ed.utils.randomPrivateKey());
   if (!/^[0-9a-f]{64}$/.test(sk)) throw new Error("The key must be 64 hexadecimal characters.");
   const persona = hex(await ed.getPublicKeyAsync(sk));
-  const cert: Cert = { base: linkBase(), challenge: `wd1.${await appKey()}.${hex(crypto.getRandomValues(new Uint8Array(16)))}`, ts: Date.now(), sig: "" };
+  const cert: Cert = { base: canonicalBase(), challenge: `wd1.${await appKey()}.${hex(crypto.getRandomValues(new Uint8Array(16)))}`, ts: Date.now(), sig: "" };
   cert.sig = hex(await ed.signAsync(connectMessage(ed.etc.hexToBytes(persona), cert.base, cert.challenge, cert.ts), sk));
   await storePut("persona-key", sk);
   await storePut("session", JSON.stringify({ persona, cert }));
@@ -544,15 +559,16 @@ export const deleteCollection = (instance: string, params: string, current: numb
 
 // ---------------------------------------------------------------- directory
 let dirId: Promise<string> | undefined;
-const directoryId = () => (dirId ??= keyOf(directoryWasm, unhex(DIRECTORY_ADMIN)).then((k) => k.encode()));
-const EMPTY_DIR = { entries: {}, blocked: { ts: 0, list: [], sig: "" } };
+const directoryParams = async () => new Uint8Array([...unhex(DIRECTORY_ADMIN), ...(await codeOf(releaseWasm)).codeHash]);
+const directoryId = () => (dirId ??= directoryParams().then((p) => keyOf(directoryWasm, p)).then((k) => k.encode()));
+const EMPTY_DIR: DirState = { entries: {}, blocked: { ts: 0, list: [], owners: [], sig: "" } };
 
 /** Load the directory. The first visitor on a node creates it (empty). */
 export async function loadDirectory(): Promise<DirState> {
   const id = await directoryId();
   try { return await getJson<DirState>(id); }
   catch {
-    await putContract(directoryWasm, unhex(DIRECTORY_ADMIN), enc.encode(JSON.stringify(EMPTY_DIR)));
+    await putContract(directoryWasm, await directoryParams(), enc.encode(JSON.stringify(EMPTY_DIR)));
     return getJson<DirState>(id);
   }
 }
@@ -583,46 +599,119 @@ export async function listRelease(instance: string, params: string, title: strin
 }
 
 // ---------------------------------------------------------------- label names (see labels/src/lib.rs)
-/** A label name, owned for good by the persona that claimed it first; points to its label collection. */
+/** A label name, owned while active by the persona that claimed it first; points to its label collection. */
 export interface LabelClaim {
   name: string; collection: string; params: string; avatar: string; removed: boolean; ts: number; nonce: number; sig: string; cert: Cert;
 }
+export interface LabelPinsState {
+  ts: number;
+  map: Record<string, string>; // norm(name) -> lowercase 64-char hex owner, or "" to reserve/block
+  banned: string[];
+  sig: string;
+  cert?: Cert;
+  signer?: string;
+}
+export interface LabelsState {
+  names: Record<string, LabelClaim>;
+  pins: LabelPinsState;
+}
 /** The form names are compared in; must match `norm` in labels/src/lib.rs. */
 export const labelKey = (name: string) => name.trim().split(/\s+/).join(" ").toLowerCase();
+const cmpUtf8 = (a: string, b: string) => {
+  const ab = enc.encode(a), bb = enc.encode(b);
+  for (let i = 0; i < Math.min(ab.length, bb.length); i++) if (ab[i] !== bb[i]) return ab[i] - bb[i];
+  return ab.length - bb.length;
+};
+/** Canonical signing payload for label pins; must match `pins_msg` in labels/src/lib.rs. */
+export function pinsMessage(ts: number, map: Record<string, string>, banned: string[]): string {
+  const keys = Object.keys(map).sort(cmpUtf8);
+  let out = `ftnp1\n${ts}\n${keys.length}\n`;
+  for (const k of keys) out += `${k}\t${map[k]}\n`;
+  return out + banned.join(",");
+}
 let labelsIdP: Promise<string> | undefined;
-const labelsId = () => (labelsIdP ??= keyOf(labelsWasm, new Uint8Array()).then((k) => k.encode()));
+const labelsParams = async () => new Uint8Array([...unhex(DIRECTORY_ADMIN), ...(await codeOf(collectionWasm)).codeHash]);
+const labelsId = () => (labelsIdP ??= labelsParams().then((p) => keyOf(labelsWasm, p)).then((k) => k.encode()));
+const EMPTY_LABELS: LabelsState = { names: {}, pins: { ts: 0, map: {}, banned: [], sig: "" } };
 
-/** All claimed label names, by `labelKey`. The first visitor on a node creates the registry (empty). */
-export async function loadLabelNames(): Promise<Record<string, LabelClaim>> {
+/** Load the full label names + pins registry state. The first visitor on a node creates it (empty). */
+export async function loadLabelsState(): Promise<LabelsState> {
   const id = await labelsId();
-  try { return (await getJson<{ names: Record<string, LabelClaim> }>(id)).names; }
-  catch {
-    await putContract(labelsWasm, new Uint8Array(), enc.encode(JSON.stringify({ names: {} })));
-    return (await getJson<{ names: Record<string, LabelClaim> }>(id)).names;
+  try {
+    const raw = await getJson<Partial<LabelsState>>(id);
+    return {
+      names: raw.names ?? {},
+      pins: { ts: 0, map: {}, banned: [], sig: "", ...(raw.pins ?? {}) },
+    };
+  } catch {
+    await putContract(labelsWasm, await labelsParams(), enc.encode(JSON.stringify(EMPTY_LABELS)));
+    const raw = await getJson<Partial<LabelsState>>(id);
+    return {
+      names: raw.names ?? {},
+      pins: { ts: 0, map: {}, banned: [], sig: "", ...(raw.pins ?? {}) },
+    };
   }
 }
 
-/** Claim a label name for one of your label collections, or update your claim (avatar, removed). Refuses a name someone else holds. */
+/** All claimed label names, by `labelKey`. The first visitor on a node creates the registry (empty). */
+export const loadLabelNames = async (): Promise<Record<string, LabelClaim>> => (await loadLabelsState()).names;
+
+/** Claim a label name for one of your label collections, or update your claim (avatar, removed). Allows reclaiming removed names. */
 export async function claimLabel(name: string, collection: string, params: string, avatar = "", removed = false) {
   const me = await requireIdentity(); // must own the collection (first 32 bytes of params)
   name = name.trim();
-  const key = labelKey(name), cur = (await loadLabelNames())[key];
-  if (cur && cur.params.slice(0, 64) !== me.pk) throw new Error(`The label name "${cur.name}" is already taken.`);
+  const key = labelKey(name), state = await loadLabelsState(), cur = state.names[key];
+  const pinned = state.pins.map[key];
+  if (pinned !== undefined && pinned !== me.pk) {
+    throw new Error(pinned ? `The label name "${name}" is pinned to another curator.` : `The label name "${name}" is reserved.`);
+  }
+  if (cur && !cur.removed && cur.params.slice(0, 64) !== me.pk) {
+    throw new Error(`The label name "${cur.name}" is already taken.`);
+  }
   const ts = Math.max(Date.now(), (cur?.ts ?? 0) + 1), msg = `ftn1|${name}|${collection}|${params}|${avatar}|${ts}|${removed ? 1 : 0}`;
   const sig = await me.sign(msg), nonce = await mine(msg, POW_BITS);
-  await sendDelta(await labelsId(), { [key]: { name, collection, params, avatar, removed, ts, nonce, sig, cert: me.cert } });
+  await sendDelta(await labelsId(), { names: { [key]: { name, collection, params, avatar, removed, ts, nonce, sig, cert: me.cert } } });
 }
 
-/** Admin / Moderator: replace the blocklist (blocked releases disappear from the directory).
+/** Admin / Moderator: sign and publish label pins, reservations (""), and squatter persona bans. */
+export async function updateLabelPins(adminSecretHexOrEmpty: string, map: Record<string, string>, banned: string[]) {
+  const cur = await loadLabelsState();
+  const normMap: Record<string, string> = {};
+  for (const [k, v] of Object.entries(map)) {
+    const nk = labelKey(k);
+    if (!nk) continue;
+    normMap[nk] = v.trim().toLowerCase();
+  }
+  const normBanned = [...new Set(banned.map((b) => b.trim().toLowerCase()).filter(Boolean))];
+  const ts = Math.max(Date.now(), (cur.pins.ts ?? 0) + 1);
+  const msg = pinsMessage(ts, normMap, normBanned);
+  let pins: LabelPinsState;
+  if (adminSecretHexOrEmpty.trim()) {
+    const sig = hex(await ed.signAsync(enc.encode(msg), unhex(adminSecretHexOrEmpty.trim())));
+    pins = { ts, map: normMap, banned: normBanned, sig };
+  } else {
+    const me = await peekIdentity();
+    if (!me) throw new Error("Sign in with Viso to update label pins (or provide an admin secret key).");
+    if (!isModerator(me.pk)) throw new Error(`Your identity (@${me.pk.slice(0, 8)}...) is not a FreeTunes maintainer or moderator.`);
+    const sig = await me.sign(msg);
+    pins = { ts, map: normMap, banned: normBanned, sig, cert: me.cert, signer: me.pk };
+  }
+  await sendDelta(await labelsId(), { pins });
+}
+
+/** Admin / Moderator: replace the blocklist (blocked releases and owner personas disappear from the directory).
  * Signs with the active Viso session if signed in as maintainer/mod, or with the provided adminSecretHex. */
-export async function blockReleases(adminSecretHexOrEmpty: string, list: string[]) {
-  const ts = Date.now();
-  const msg = `ftb1|${ts}|${list.join(",")}`;
+export async function blockReleases(adminSecretHexOrEmpty: string, list: string[], owners: string[] = []) {
+  const cur = await loadDirectory();
+  const normList = list.map((s) => s.trim()).filter(Boolean);
+  const normOwners = [...new Set(owners.map((s) => s.trim().toLowerCase()).filter(Boolean))];
+  const ts = Math.max(Date.now(), (cur.blocked.ts ?? 0) + 1);
+  const msg = `ftb2|${ts}|${normList.join(",")}|${normOwners.join(",")}`;
   let blocked: BlocklistState;
 
   if (adminSecretHexOrEmpty.trim()) {
     const sig = hex(await ed.signAsync(enc.encode(msg), unhex(adminSecretHexOrEmpty.trim())));
-    blocked = { ts, list, sig };
+    blocked = { ts, list: normList, owners: normOwners, sig };
   } else {
     const me = await peekIdentity();
     if (!me) throw new Error("Sign in with Viso to publish the blocklist (or provide an admin secret key).");
@@ -630,10 +719,9 @@ export async function blockReleases(adminSecretHexOrEmpty: string, list: string[
       throw new Error(`Your identity (@${me.pk.slice(0, 8)}...) is not a FreeTunes maintainer or moderator.`);
     }
     const sig = await me.sign(msg);
-    blocked = { ts, list, sig, cert: me.cert, signer: me.pk };
+    blocked = { ts, list: normList, owners: normOwners, sig, cert: me.cert, signer: me.pk };
   }
 
-  await loadDirectory();
   await sendDelta(await directoryId(), { blocked });
 }
 
@@ -673,19 +761,57 @@ export function isRemoved(params: string, s: CommentsState, id: string): boolean
 // A report is rate-limited by ante (github.com/soudasuwa/ante): the reporter's node signs a proof of work whose purpose
 // is bound to this exact report, and the contract checks it. The reporter's own node asks for consent first.
 export interface Report extends ReportBody { a: string; proof: string }
-export interface ReportsState { reports: Record<string, Report> }
+export interface ReportsModerationState {
+  ts: number;
+  dismissed_keys: string[];
+  dismissed_targets: string[];
+  banned_identities: string[];
+  sig: string;
+  cert?: Cert;
+  signer?: string;
+}
+export interface ReportsState { reports: Record<string, Report>; moderation?: ReportsModerationState }
 
 let repId: Promise<string> | undefined;
-const reportsId = () => (repId ??= keyOf(reportsWasm, new Uint8Array()).then((k) => k.encode()));
+const reportsId = () => (repId ??= keyOf(reportsWasm, unhex(DIRECTORY_ADMIN)).then((k) => k.encode()));
+const EMPTY_REPORTS: ReportsState = {
+  reports: {},
+  moderation: { ts: 0, dismissed_keys: [], dismissed_targets: [], banned_identities: [], sig: "" },
+};
 
 /** All reports. The first visitor on a node creates the (empty) contract. */
 export async function loadReports(): Promise<ReportsState> {
   const id = await reportsId();
   try { return await getJson<ReportsState>(id); }
   catch {
-    await putContract(reportsWasm, new Uint8Array(), enc.encode(JSON.stringify({ reports: {} })));
+    await putContract(reportsWasm, unhex(DIRECTORY_ADMIN), enc.encode(JSON.stringify(EMPTY_REPORTS)));
     return getJson<ReportsState>(id);
   }
+}
+
+/** Admin / Moderator: dismiss specific report keys/targets or ban ante reporter identities. */
+export async function moderateReports(
+  adminSecretHexOrEmpty: string,
+  next: Pick<ReportsModerationState, "dismissed_keys" | "dismissed_targets" | "banned_identities">,
+) {
+  const cur = await loadReports();
+  const dismissed_keys = [...new Set(next.dismissed_keys.map((s) => s.trim()).filter(Boolean))];
+  const dismissed_targets = [...new Set(next.dismissed_targets.map((s) => s.trim()).filter(Boolean))];
+  const banned_identities = [...new Set(next.banned_identities.map((s) => s.trim().toLowerCase()).filter(Boolean))];
+  const ts = Math.max(Date.now(), (cur.moderation?.ts ?? 0) + 1);
+  const msg = `ftrm1|${ts}|${dismissed_keys.join(",")}|${dismissed_targets.join(",")}|${banned_identities.join(",")}`;
+  let moderation: ReportsModerationState;
+  if (adminSecretHexOrEmpty.trim()) {
+    const sig = hex(await ed.signAsync(enc.encode(msg), unhex(adminSecretHexOrEmpty.trim())));
+    moderation = { ts, dismissed_keys, dismissed_targets, banned_identities, sig };
+  } else {
+    const me = await peekIdentity();
+    if (!me) throw new Error("Sign in with Viso to moderate reports (or provide an admin secret key).");
+    if (!isModerator(me.pk)) throw new Error(`Your identity (@${me.pk.slice(0, 8)}...) is not a FreeTunes maintainer or moderator.`);
+    const sig = await me.sign(msg);
+    moderation = { ts, dismissed_keys, dismissed_targets, banned_identities, sig, cert: me.cert, signer: me.pk };
+  }
+  await sendDelta(await reportsId(), { moderation });
 }
 
 /** Reports of one release, newest first. */

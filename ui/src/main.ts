@@ -10,7 +10,8 @@ import {
   FREETUNES_MAINTAINER, FREETUNES_DEFAULT_MODS, isMaintainer, isModerator,
   type ReportsState, type Kind, type ChunkRef, type CommentsState, type Identity, type Mp3Piece, type Release, type TrackMeta, type ReleaseMeta,
   type DirEntry, encodeFEC, publishCollection, loadCollection, updateCollection, deleteCollection,
-  type CollectionItem, type CollectionMeta, loadLabelNames, claimLabel, labelKey, type LabelClaim,
+  type CollectionItem, type CollectionMeta, loadLabelNames, loadLabelsState, claimLabel, labelKey, updateLabelPins, type LabelClaim,
+  moderateReports, type ReportsModerationState,
 } from "./lib";
 
 const app = document.getElementById("app")!;
@@ -2366,9 +2367,30 @@ async function admin() {
       `}
 
       <textarea id="bl" rows="6" placeholder="Release IDs, one per line (e.g. 5x...)" style="font-family:monospace; font-size:0.85rem;"></textarea>
+      <label class="field" style="margin-top:10px;">
+        <span>Blocked Owner Personas (optional, 64-char hex pubkeys, one per line)</span>
+        <textarea id="bl-owners" rows="3" placeholder="Owner persona hex keys, one per line" style="font-family:monospace; font-size:0.85rem;"></textarea>
+      </label>
       <div class="actions" style="margin-top:10px; display:flex; align-items:center; gap:12px;">
         <button id="go" class="primary" type="button">${userIsMod ? "Sign & Publish Blocklist" : "Publish Blocklist"}</button>
         <span id="msg" class="muted" style="font-size:0.9rem;"></span>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:1.5rem;">
+      <h3 style="margin:0 0 8px;">Label Name Pins &amp; Squatter Bans</h3>
+      <p class="muted" style="font-size:0.85rem; margin-top:0;">Pin a label name to an owner persona (<code>name = owner_pk_hex</code>) or reserve/block it (<code>name =</code>). Banned persona keys cannot hold or claim label names.</p>
+      <label class="field">
+        <span>Pinned / Reserved Label Names (one <code>name = owner_hex</code> per line)</span>
+        <textarea id="label-pins" rows="4" placeholder="blue records = 464b57...&#10;official =" style="font-family:monospace; font-size:0.85rem;"></textarea>
+      </label>
+      <label class="field" style="margin-top:8px;">
+        <span>Banned Label Personas (64-char hex pubkeys, one per line)</span>
+        <textarea id="label-banned" rows="2" placeholder="Squatter persona hex keys, one per line" style="font-family:monospace; font-size:0.85rem;"></textarea>
+      </label>
+      <div class="actions" style="margin-top:10px; display:flex; align-items:center; gap:12px;">
+        <button id="save-labels" class="primary" type="button">${userIsMod ? "Sign & Publish Label Pins" : "Publish Label Pins"}</button>
+        <span id="label-msg" class="muted" style="font-size:0.9rem;"></span>
       </div>
     </div>
 
@@ -2385,28 +2407,83 @@ async function admin() {
         </div>
       </div>
       <p class="muted" style="margin:8px 0 0; font-size:0.8rem;">
-        Blocklists are verified by the smart contract in Freenet (<code>directory.wasm</code>). Signed updates from the Maintainer or authorized Moderators take effect immediately on-chain.
+        Blocklists, label pins, and report moderation updates are verified by their smart contracts in Freenet. Signed updates from the Maintainer or authorized Moderators take effect immediately on-chain.
       </p>
     </div>
 
     <h2>Community Reports Queue</h2>
     <div id="reps" class="card"><p class="muted">Loading reports...</p></div>
+    <details class="card" style="margin-top:1rem;">
+      <summary style="cursor:pointer; font-weight:600;">Report Moderation Lists (Dismissed &amp; Banned)</summary>
+      <label class="field" style="margin-top:10px;">
+        <span>Dismissed Targets (release IDs, one per line)</span>
+        <textarea id="mod-targets" rows="3" style="font-family:monospace; font-size:0.85rem;"></textarea>
+      </label>
+      <label class="field" style="margin-top:8px;">
+        <span>Dismissed Report Keys (<code>target:track:identity</code>, one per line)</span>
+        <textarea id="mod-keys" rows="3" style="font-family:monospace; font-size:0.85rem;"></textarea>
+      </label>
+      <label class="field" style="margin-top:8px;">
+        <span>Banned Ante Identities (64-char hex pubkeys, one per line)</span>
+        <textarea id="mod-banned" rows="3" style="font-family:monospace; font-size:0.85rem;"></textarea>
+      </label>
+      <div class="actions" style="margin-top:10px; display:flex; align-items:center; gap:12px;">
+        <button id="save-rep-mod" class="primary" type="button">Save Report Moderation</button>
+        <span id="rep-mod-msg" class="muted" style="font-size:0.9rem;"></span>
+      </div>
+    </details>
   `;
 
   try {
     const dir = await loadDirectory();
     $<HTMLTextAreaElement>("#bl").value = dir.blocked.list.join("\n");
+    $<HTMLTextAreaElement>("#bl-owners").value = (dir.blocked.owners ?? []).join("\n");
     const countEl = $("#bl-count");
-    if (countEl) countEl.textContent = `${dir.blocked.list.length} release${dir.blocked.list.length === 1 ? "" : "s"} currently blocked`;
+    if (countEl) {
+      const nOwners = (dir.blocked.owners ?? []).length;
+      countEl.textContent = `${dir.blocked.list.length} release${dir.blocked.list.length === 1 ? "" : "s"}${nOwners ? `, ${nOwners} owner${nOwners === 1 ? "" : "s"}` : ""} currently blocked`;
+    }
   } catch (e) {
     $("#msg").textContent = `Could not load the directory: ${e}`;
   }
 
   try {
-    const all = Object.values((await loadReports()).reports).sort((a, b) => b.ts - a.ts);
+    const ls = await loadLabelsState();
+    $<HTMLTextAreaElement>("#label-pins").value = Object.entries(ls.pins.map).map(([k, v]) => `${k} = ${v}`).join("\n");
+    $<HTMLTextAreaElement>("#label-banned").value = (ls.pins.banned ?? []).join("\n");
+  } catch (e) {
+    $("#label-msg").textContent = `Could not load labels state: ${e}`;
+  }
+
+  let modState: ReportsModerationState = { ts: 0, dismissed_keys: [], dismissed_targets: [], banned_identities: [], sig: "" };
+  const linesOf = (sel: string) => $<HTMLTextAreaElement>(sel).value.split("\n").map((l) => l.trim()).filter(Boolean);
+  const saveModeration = async (next: Pick<ReportsModerationState, "dismissed_keys" | "dismissed_targets" | "banned_identities">) => {
+    const skVal = $<HTMLInputElement>("#sk")?.value?.trim() || "";
+    const status = $("#rep-mod-msg");
+    status.textContent = "Signing report moderation...";
+    try {
+      await moderateReports(skVal, next);
+      modState = { ...modState, ...next };
+      $<HTMLTextAreaElement>("#mod-targets").value = modState.dismissed_targets.join("\n");
+      $<HTMLTextAreaElement>("#mod-keys").value = modState.dismissed_keys.join("\n");
+      $<HTMLTextAreaElement>("#mod-banned").value = modState.banned_identities.join("\n");
+      status.textContent = "✓ Report moderation published.";
+      void admin();
+    } catch (e) {
+      status.textContent = `Error: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  };
+
+  try {
+    const repState = await loadReports();
+    modState = { ...modState, ...(repState.moderation ?? {}) };
+    $<HTMLTextAreaElement>("#mod-targets").value = (modState.dismissed_targets ?? []).join("\n");
+    $<HTMLTextAreaElement>("#mod-keys").value = (modState.dismissed_keys ?? []).join("\n");
+    $<HTMLTextAreaElement>("#mod-banned").value = (modState.banned_identities ?? []).join("\n");
+    const all = Object.entries(repState.reports).sort(([, a], [, b]) => b.ts - a.ts);
     const box = $("#reps");
     const byRelease = new Map<string, typeof all>();
-    for (const r of all) byRelease.set(r.target, [...(byRelease.get(r.target) ?? []), r]);
+    for (const entry of all) byRelease.set(entry[1].target, [...(byRelease.get(entry[1].target) ?? []), entry]);
 
     box.innerHTML = all.length
       ? [...byRelease].sort(([, a], [, b]) => b.length - a.length).map(([target, rs]) => {
@@ -2419,14 +2496,23 @@ async function admin() {
                   <b>${rs.length} report${rs.length === 1 ? "" : "s"}</b> · <code>${esc(target)}</code>
                   ${isAlreadyBlocked ? `<span class="chip" style="background:#e74c3c; color:#fff; margin-left:6px;">Blocked</span>` : ""}
                 </div>
-                <button type="button" class="btn small ${isAlreadyBlocked ? "" : "primary"}" data-block="${esc(target)}">
-                  ${isAlreadyBlocked ? "Already in blocklist" : "+ Add to blocklist"}
-                </button>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button type="button" class="btn small ${isAlreadyBlocked ? "" : "primary"}" data-block="${esc(target)}">
+                    ${isAlreadyBlocked ? "Already in blocklist" : "+ Add to blocklist"}
+                  </button>
+                  <button type="button" class="btn small" data-dismiss-target="${esc(target)}">Dismiss target</button>
+                </div>
               </div>
               <div style="margin-top:8px;">
-                ${rs.map((r) => `
-                  <p style="margin:4px 0;"><span class="chip">${esc(r.kind)}</span> ${r.track === WHOLE_RELEASE ? "release" : `track ${r.track + 1}`} · ${esc(r.note || "(no note)")}
-                  <small class="muted" style="display:block; margin-top:2px;">${r.contact ? `contact: ${esc(r.contact)} · ` : ""}ante ${esc(r.a.slice(0, 8))}… · ${new Date(r.ts).toLocaleString()}</small></p>
+                ${rs.map(([rkey, r]) => `
+                  <div style="margin:6px 0; display:flex; justify-content:space-between; gap:8px; align-items:flex-start; flex-wrap:wrap;">
+                    <p style="margin:0;"><span class="chip">${esc(r.kind)}</span> ${r.track === WHOLE_RELEASE ? "release" : `track ${r.track + 1}`} · ${esc(r.note || "(no note)")}
+                    <small class="muted" style="display:block; margin-top:2px;">${r.contact ? `contact: ${esc(r.contact)} · ` : ""}ante ${esc(r.a.slice(0, 8))}… · ${new Date(r.ts).toLocaleString()}</small></p>
+                    <div style="display:flex; gap:6px;">
+                      <button type="button" class="btn small" data-dismiss-key="${esc(rkey)}">Dismiss</button>
+                      <button type="button" class="btn small danger" data-ban-id="${esc(r.a)}">Ban reporter</button>
+                    </div>
+                  </div>
                 `).join("")}
               </div>
             </div>`;
@@ -2446,19 +2532,59 @@ async function admin() {
       const countEl = $("#bl-count");
       if (countEl) countEl.textContent = `${current.length} release${current.length === 1 ? "" : "s"} in blocklist`;
     }));
+    box.querySelectorAll<HTMLButtonElement>("[data-dismiss-target]").forEach((b) => (b.onclick = () => {
+      const targets = new Set([...linesOf("#mod-targets"), b.dataset.dismissTarget!]);
+      void saveModeration({ dismissed_targets: [...targets], dismissed_keys: linesOf("#mod-keys"), banned_identities: linesOf("#mod-banned") });
+    }));
+    box.querySelectorAll<HTMLButtonElement>("[data-dismiss-key]").forEach((b) => (b.onclick = () => {
+      const keys = new Set([...linesOf("#mod-keys"), b.dataset.dismissKey!]);
+      void saveModeration({ dismissed_targets: linesOf("#mod-targets"), dismissed_keys: [...keys], banned_identities: linesOf("#mod-banned") });
+    }));
+    box.querySelectorAll<HTMLButtonElement>("[data-ban-id]").forEach((b) => (b.onclick = () => {
+      const banned = new Set([...linesOf("#mod-banned"), b.dataset.banId!.toLowerCase()]);
+      void saveModeration({ dismissed_targets: linesOf("#mod-targets"), dismissed_keys: linesOf("#mod-keys"), banned_identities: [...banned] });
+    }));
   } catch (e) {
     $("#reps").innerHTML = `<p class="err">Could not load the reports: ${esc(String(e))}</p>`;
   }
 
+  $("#save-rep-mod").onclick = () => void saveModeration({
+    dismissed_targets: linesOf("#mod-targets"),
+    dismissed_keys: linesOf("#mod-keys"),
+    banned_identities: linesOf("#mod-banned"),
+  });
+
+  $("#save-labels").onclick = async () => {
+    const skVal = $<HTMLInputElement>("#sk")?.value?.trim() || "";
+    const msgEl = $("#label-msg");
+    const map: Record<string, string> = {};
+    for (const line of linesOf("#label-pins")) {
+      const eq = line.indexOf("=");
+      if (eq < 0) { msgEl.textContent = `Invalid pin line: ${line} (expected name = owner_hex)`; return; }
+      const k = line.slice(0, eq).trim();
+      const v = line.slice(eq + 1).trim();
+      if (k) map[k] = v;
+    }
+    const banned = linesOf("#label-banned");
+    msgEl.textContent = "Signing and publishing label pins...";
+    try {
+      await updateLabelPins(skVal, map, banned);
+      msgEl.textContent = `✓ Saved ${Object.keys(map).length} pin(s) and ${banned.length} banned persona(s).`;
+    } catch (e) {
+      msgEl.textContent = `Error: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  };
+
   $("#go").onclick = async () => {
-    const list = $<HTMLTextAreaElement>("#bl").value.split("\n").map((l) => l.trim()).filter(Boolean);
+    const list = linesOf("#bl");
+    const owners = linesOf("#bl-owners");
     const skVal = $<HTMLInputElement>("#sk")?.value?.trim() || "";
     $("#msg").textContent = "Signing and publishing blocklist...";
     try {
-      await blockReleases(skVal, list);
-      $("#msg").textContent = `✓ Success: ${list.length} release${list.length === 1 ? "" : "s"} blocked in public directory.`;
+      await blockReleases(skVal, list, owners);
+      $("#msg").textContent = `✓ Success: ${list.length} release${list.length === 1 ? "" : "s"} and ${owners.length} owner${owners.length === 1 ? "" : "s"} blocked in public directory.`;
       const countEl = $("#bl-count");
-      if (countEl) countEl.textContent = `${list.length} release${list.length === 1 ? "" : "s"} currently blocked`;
+      if (countEl) countEl.textContent = `${list.length} release${list.length === 1 ? "" : "s"}${owners.length ? `, ${owners.length} owner${owners.length === 1 ? "" : "s"}` : ""} currently blocked`;
     } catch (e) {
       $("#msg").textContent = `Error: ${e instanceof Error ? e.message : String(e)}`;
     }
@@ -2514,8 +2640,9 @@ async function openAddTo(panel: HTMLElement, kind: CollectionMeta["kind"], item:
     const title = panel.querySelector<HTMLInputElement>("#new-col")!.value.trim();
     if (!title) return `Give the ${kind} a name.`;
     if (kind === "label") {
-      const taken = (await loadLabelNames())[labelKey(title)];
-      if (taken && !(taken.removed && taken.params.slice(0, 64) === (await peekIdentity())?.pk)) return `The label name "${esc(taken.name)}" is already taken: pick another.`;
+      const ls = await loadLabelsState(), k = labelKey(title), taken = ls.names[k], pinned = ls.pins.map[k], mePk = (await peekIdentity())?.pk;
+      if (pinned !== undefined && pinned !== mePk) return pinned ? `The label name "${esc(title)}" is pinned to another curator.` : `The label name "${esc(title)}" is reserved.`;
+      if (taken && !taken.removed && taken.params.slice(0, 64) !== mePk) return `The label name "${esc(taken.name)}" is already taken: pick another.`;
     }
     const { instance, params } = await publishCollection({ title, kind, items: [item] });
     await saveLib((l) => l.mine.push({ id: instance, params, title, kind }));
@@ -2626,7 +2753,7 @@ const labelCard = (c: LabelClaim) => card(`#/c/${c.collection}.${c.params}`, c.c
 
 /** Every label name in the registry, A to Z. */
 async function labelsPage() {
-  app.innerHTML = `<h1>Labels</h1><p class="muted">Each label name is unique and belongs to the curator who took it first.</p><div id="labels"><p class="muted">Loading...</p></div>`;
+  app.innerHTML = `<h1>Labels</h1><p class="muted">Each active label name is unique; deleting a label frees its name.</p><div id="labels"><p class="muted">Loading...</p></div>`;
   let names: LabelClaim[];
   try { names = Object.values(await loadLabelNames()).filter((c) => !c.removed); }
   catch (e) { return void ($("#labels").innerHTML = `<p class="err">Could not load the labels: ${esc(String(e))}</p>`); }
@@ -2644,10 +2771,13 @@ async function collectionPage(id: string, params: string) {
   if (c.deleted) return void (app.innerHTML = `<div class="gone"><h1>Removed</h1><p class="muted">Its curator took it down.</p><a class="btn" href="#/">Back</a></div>`);
   const owner = params.slice(0, 64), yours = (await peekIdentity())?.pk === owner;
   const label = c.kind === "label";
-  const names = label ? await loadLabelNames().catch(() => ({} as Record<string, LabelClaim>)) : {};
+  const labelState = label ? await loadLabelsState().catch(() => ({ names: {} as Record<string, LabelClaim> , pins: { ts: 0, map: {} as Record<string, string>, banned: [] as string[], sig: "" } })) : { names: {} as Record<string, LabelClaim>, pins: { ts: 0, map: {} as Record<string, string>, banned: [] as string[], sig: "" } };
+  const names = labelState.names;
+  const pins = labelState.pins;
   // this label's name claim, if it is ours and points here (labels made before the registry have none)
   const here = (k: string) => { const n = names[k]; return n && n.params === params && n.collection === id ? n : undefined; };
-  const claim = here(labelKey(c.title)), clash = label && !claim && names[labelKey(c.title)];
+  const existing = names[labelKey(c.title)];
+  const claim = here(labelKey(c.title)), clash = label && !claim && existing && !existing.removed ? existing : undefined;
   let avatarFile: File | undefined;
   const rels = new Map<string, ReleaseMeta | null>();
   await Promise.all([...new Set(c.items.map((i) => i.r))].map(async (r) => {
@@ -2714,9 +2844,14 @@ async function collectionPage(id: string, params: string) {
     const title = $<HTMLInputElement>("#col-title").value.trim();
     if (!title || !items.length) return void (msg.textContent = !title ? "A title is required." : "It needs at least one item; delete it instead.");
     const key = labelKey(title), renamed = key !== labelKey(c.title), other = names[key];
-    const free = !other || !!here(key) || (other.removed && other.params.startsWith(owner));
+    const pinned = pins.map[key];
+    const pinOk = pinned === undefined || pinned === owner;
+    const free = pinOk && (!other || !!here(key) || other.removed);
     // a renamed label must take a free name; an old one sharing a taken name can still be edited, unlisted
-    if (label && renamed && !free) return void (msg.textContent = `The label name "${other.name}" is already taken: pick another.`);
+    if (label && renamed && !free) {
+      const reason = !pinOk ? (pinned ? `The label name "${title}" is pinned to another curator.` : `The label name "${title}" is reserved.`) : `The label name "${other.name}" is already taken: pick another.`;
+      return void (msg.textContent = reason);
+    }
     msg.textContent = "Saving...";
     try {
       await updateCollection(id, params, { title, kind: c.kind, about: $<HTMLTextAreaElement>("#col-about").value.trim() || undefined, items }, c.ts);
