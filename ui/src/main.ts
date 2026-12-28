@@ -12,6 +12,7 @@ import {
   type DirEntry, encodeFEC, publishCollection, loadCollection, updateCollection, deleteCollection,
   type CollectionItem, type CollectionMeta, loadLabelNames, loadLabelsState, claimLabel, labelKey, updateLabelPins, type LabelClaim,
   moderateReports, type ReportsModerationState,
+  LEGACY_DIRECTORY_ID, LEGACY_LABELS_ID, LEGACY_REPORTS_ID, scanLegacyMigration, runLegacyMigration, type LegacyMigrationScan,
 } from "./lib";
 
 const app = document.getElementById("app")!;
@@ -2351,6 +2352,27 @@ async function admin() {
     `}
 
     <div class="card" style="margin-bottom:1.5rem;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+        <h3 style="margin:0;">Legacy Data Migration</h3>
+        <span class="muted" style="font-size:0.8rem;">
+          <code>${esc(LEGACY_DIRECTORY_ID.slice(0, 8))}…</code> ·
+          <code>${esc(LEGACY_LABELS_ID.slice(0, 8))}…</code> ·
+          <code>${esc(LEGACY_REPORTS_ID.slice(0, 8))}…</code>
+        </span>
+      </div>
+      <p class="muted" style="font-size:0.85rem; margin-top:0;">
+        Copy existing releases, label claims, blocklist IDs, and reports from the previous global contracts into the new hardened contracts without re-uploading audio.
+        (Migrating legacy blocklist IDs requires signing in as Maintainer/Moderator or entering the admin secret below.)
+      </p>
+      <div class="actions" style="display:flex; align-items:center; flex-wrap:wrap; gap:10px;">
+        <button id="scan-legacy" class="btn" type="button">Scan legacy contracts</button>
+        <button id="run-legacy" class="primary" type="button" disabled hidden>Migrate to new contracts</button>
+        <span id="legacy-msg" class="muted" style="font-size:0.9rem;"></span>
+      </div>
+      <div id="legacy-preview" style="margin-top:12px;"></div>
+    </div>
+
+    <div class="card" style="margin-bottom:1.5rem;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
         <h3 style="margin:0;">Active Blocklist</h3>
         <span id="bl-count" class="muted" style="font-size:0.85rem;">Loading...</span>
@@ -2587,6 +2609,162 @@ async function admin() {
       if (countEl) countEl.textContent = `${list.length} release${list.length === 1 ? "" : "s"}${owners.length ? `, ${owners.length} owner${owners.length === 1 ? "" : "s"}` : ""} currently blocked`;
     } catch (e) {
       $("#msg").textContent = `Error: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  };
+
+  let lastLegacyScan: LegacyMigrationScan | null = null;
+  const scanBtn = $<HTMLButtonElement>("#scan-legacy");
+  const runBtn = $<HTMLButtonElement>("#run-legacy");
+  const legacyMsg = $("#legacy-msg");
+  const legacyPreview = $("#legacy-preview");
+
+  const renderMigrationPreview = (scan: LegacyMigrationScan) => {
+    const dir = scan.directory;
+    const lab = scan.labels;
+    const rep = scan.reports;
+    const totalPending = dir.eligible.length + dir.missingBlocked.length + lab.eligible.length + rep.eligible.length;
+    const foundList = [
+      `directory: ${scan.found.directory ? "found" : "not found"}`,
+      `labels: ${scan.found.labels ? "found" : "not found"}`,
+      `reports: ${scan.found.reports ? "found" : "not found"}`,
+    ].join(" · ");
+
+    const pendingItems: string[] = [];
+    for (const id of dir.missingBlocked) {
+      pendingItems.push(`<li><span class="chip">blocklist</span> <code>${esc(id)}</code></li>`);
+    }
+    for (const { id, entry } of dir.eligible) {
+      pendingItems.push(
+        `<li><span class="chip">release</span> <a href="#/r/${esc(id)}.${esc(entry.params)}">${esc(entry.title)}</a> — ${esc(entry.artist)} <code style="font-size:0.78rem;">${esc(id)}</code>${entry.removed ? ` <span class="muted">(tombstone)</span>` : ""}</li>`,
+      );
+    }
+    for (const { key, claim } of lab.eligible) {
+      pendingItems.push(
+        `<li><span class="chip">label</span> <b>${esc(claim.name)}</b> <code style="font-size:0.78rem;">${esc(key)}</code>${claim.removed ? ` <span class="muted">(released)</span>` : ""}</li>`,
+      );
+    }
+    for (const { key, report } of rep.eligible) {
+      pendingItems.push(
+        `<li><span class="chip">report</span> ${esc(report.kind)} on <code>${esc(report.target)}</code> <code style="font-size:0.78rem;">${esc(key.slice(0, 24))}…</code></li>`,
+      );
+    }
+
+    const skippedAll = [
+      ...dir.skipped.map((s) => ({ kind: "release", ...s })),
+      ...lab.skipped.map((s) => ({ kind: "label", ...s })),
+      ...rep.skipped.map((s) => ({ kind: "report", ...s })),
+    ];
+
+    legacyPreview.innerHTML = `
+      <p class="muted" style="font-size:0.82rem; margin:0 0 8px;">Legacy contracts checked — ${esc(foundList)}</p>
+      <p style="font-size:0.88rem; margin:0 0 8px;">
+        Ready to migrate:
+        <b>${dir.eligible.length}</b> release${dir.eligible.length === 1 ? "" : "s"},
+        <b>${dir.missingBlocked.length}</b> blocklist ID${dir.missingBlocked.length === 1 ? "" : "s"},
+        <b>${lab.eligible.length}</b> label${lab.eligible.length === 1 ? "" : "s"},
+        <b>${rep.eligible.length}</b> report${rep.eligible.length === 1 ? "" : "s"}.
+        <span class="muted">(Already present: ${dir.alreadyPresent} releases, ${lab.alreadyPresent} labels, ${rep.alreadyPresent} reports.)</span>
+      </p>
+      ${pendingItems.length ? `
+        <ul style="max-height:220px; overflow:auto; margin:8px 0; padding:8px 8px 8px 24px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:6px; font-size:0.84rem; line-height:1.5;">
+          ${pendingItems.join("")}
+        </ul>
+      ` : `<p class="muted" style="font-size:0.85rem; margin:6px 0;">Nothing new to migrate.</p>`}
+      ${skippedAll.length ? `
+        <details style="margin-top:8px; font-size:0.83rem;">
+          <summary class="muted" style="cursor:pointer;">Skipped / incompatible items (${skippedAll.length})</summary>
+          <ul style="max-height:180px; overflow:auto; margin:6px 0 0; padding:6px 6px 6px 22px; line-height:1.45;">
+            ${skippedAll.map((s) => `
+              <li>
+                <span class="chip">${esc(s.kind)}</span>
+                ${s.kind === "release" && s.params
+                  ? `<a href="#/r/${esc(s.id)}.${esc(s.params)}">${esc(s.label)}</a>`
+                  : `<span>${esc(s.label)}</span>`}
+                <code style="font-size:0.76rem;">${esc(s.id)}</code> —
+                <span class="muted">${esc(s.reason)}</span>
+              </li>
+            `).join("")}
+          </ul>
+        </details>
+      ` : ""}
+    `;
+
+    runBtn.hidden = totalPending === 0;
+    runBtn.disabled = totalPending === 0;
+  };
+
+  scanBtn.onclick = async () => {
+    scanBtn.disabled = true;
+    runBtn.disabled = true;
+    legacyMsg.textContent = "Scanning legacy contracts…";
+    try {
+      lastLegacyScan = await scanLegacyMigration((m) => { legacyMsg.textContent = m; });
+      renderMigrationPreview(lastLegacyScan);
+      const totalPending =
+        lastLegacyScan.directory.eligible.length +
+        lastLegacyScan.directory.missingBlocked.length +
+        lastLegacyScan.labels.eligible.length +
+        lastLegacyScan.reports.eligible.length;
+      legacyMsg.textContent = totalPending
+        ? `Scan complete: ${totalPending} item${totalPending === 1 ? "" : "s"} ready to migrate.`
+        : "Scan complete: nothing to migrate.";
+    } catch (e) {
+      legacyMsg.textContent = `Scan error: ${e instanceof Error ? e.message : String(e)}`;
+    } finally {
+      scanBtn.disabled = false;
+    }
+  };
+
+  runBtn.onclick = async () => {
+    if (!lastLegacyScan) return;
+    scanBtn.disabled = true;
+    runBtn.disabled = true;
+    const skVal = $<HTMLInputElement>("#sk")?.value?.trim() || "";
+    try {
+      const res = await runLegacyMigration(lastLegacyScan, skVal, (m) => { legacyMsg.textContent = m; });
+      const failures = [
+        ...(res.blocklistError ? [{ kind: "blocklist", id: "blocklist", label: "Legacy blocklist IDs", error: res.blocklistError }] : []),
+        ...res.dirFailed.map((f) => ({ kind: "release", ...f })),
+        ...res.labelsFailed.map((f) => ({ kind: "label", ...f })),
+        ...res.reportsFailed.map((f) => ({ kind: "report", ...f })),
+      ];
+      legacyMsg.textContent =
+        `Done: ${res.dirOk} release${res.dirOk === 1 ? "" : "s"}, ${res.labelsOk} label${res.labelsOk === 1 ? "" : "s"}, ${res.reportsOk} report${res.reportsOk === 1 ? "" : "s"} migrated` +
+        `${res.blocklistUpdated ? ", blocklist updated" : ""}` +
+        `${failures.length ? ` (${failures.length} failed)` : ""}.`;
+      legacyPreview.innerHTML = `
+        <p style="font-size:0.88rem; margin:0 0 8px;">
+          Migration finished. <a href="#/">Open Explore →</a>
+        </p>
+        ${failures.length ? `
+          <details open style="font-size:0.83rem;">
+            <summary style="cursor:pointer; color:#ffb020;">Failures (${failures.length})</summary>
+            <ul style="max-height:180px; overflow:auto; margin:6px 0 0; padding:6px 6px 6px 22px; line-height:1.45;">
+              ${failures.map((f) => `<li><span class="chip">${esc(f.kind)}</span> ${esc(f.label)} <code style="font-size:0.76rem;">${esc(f.id)}</code> — <span class="err">${esc(f.error)}</span></li>`).join("")}
+            </ul>
+          </details>
+        ` : ""}
+      `;
+      if (res.blocklistUpdated) {
+        try {
+          const dir = await loadDirectory();
+          $<HTMLTextAreaElement>("#bl").value = dir.blocked.list.join("\n");
+          $<HTMLTextAreaElement>("#bl-owners").value = (dir.blocked.owners ?? []).join("\n");
+          const countEl = $("#bl-count");
+          if (countEl) {
+            const nOwners = (dir.blocked.owners ?? []).length;
+            countEl.textContent = `${dir.blocked.list.length} release${dir.blocked.list.length === 1 ? "" : "s"}${nOwners ? `, ${nOwners} owner${nOwners === 1 ? "" : "s"}` : ""} currently blocked`;
+          }
+        } catch {
+          // ignore refresh error
+        }
+      }
+      lastLegacyScan = null;
+      runBtn.hidden = true;
+    } catch (e) {
+      legacyMsg.textContent = `Migration error: ${e instanceof Error ? e.message : String(e)}`;
+    } finally {
+      scanBtn.disabled = false;
     }
   };
 }

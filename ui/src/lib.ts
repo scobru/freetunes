@@ -13,9 +13,16 @@ import {
   RelatedContractsT, WasmDelegateV1T,
 } from "@freenetorg/freenet-stdlib/client-request";
 import { connectMessage, personaName, verifyProof } from "./whoiam";
+import {
+  LEGACY_DIRECTORY_ID, LEGACY_LABELS_ID, LEGACY_REPORTS_ID,
+  planDirectoryMigration, planLabelsMigration, planReportsMigration,
+  type DirMigrationPlan, type LabelsMigrationPlan, type ReportsMigrationPlan,
+  type LegacyDirState, type LegacyLabelsState, type LegacyReportsState,
+} from "./migrate";
 import { ANTE_CODE_HASH, REPORT_BITS, WHOLE_RELEASE, challengeBytes, checkProof, clean, grind, reportPurpose, type Kind, type ReportBody } from "./ante";
 import { asBytes, cborDecode, cborEncode, enumVariant, mapGet, type CborValue } from "./cbor";
 export { WHOLE_RELEASE, KINDS, type Kind } from "./ante";
+export { LEGACY_DIRECTORY_ID, LEGACY_LABELS_ID, LEGACY_REPORTS_ID };
 export { personaName };
 import chunkWasm from "./chunk.wasm?url";
 import releaseWasm from "./release.wasm?url";
@@ -1019,6 +1026,185 @@ export class Streamer {
     }
     if (gen === this.gen && ms.readyState === "open") ms.endOfStream();
   }
+}
+
+// ---------------------------------------------------------------- legacy contract migration (FT-02/03/04)
+function withLabeledTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+    p.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); },
+    );
+  });
+}
+
+async function getJsonOptional<T>(instance: string, timeoutMs = 15_000): Promise<T | null> {
+  try {
+    const raw = await serial(() => retrying(() => withLabeledTimeout(
+      (async () => {
+        const r = await (await api()).get(new GetRequest(fullKey(instance), false));
+        if (r.key?.codePart()?.length === 32) keys.set(instance, r.key);
+        return new Uint8Array(r.state);
+      })(),
+      timeoutMs,
+      `get(${instance})`,
+    )));
+    return JSON.parse(new TextDecoder().decode(raw)) as T;
+  } catch {
+    return null;
+  }
+}
+
+export interface LegacyMigrationScan {
+  found: { directory: boolean; labels: boolean; reports: boolean };
+  directory: DirMigrationPlan;
+  labels: LabelsMigrationPlan;
+  reports: ReportsMigrationPlan;
+  currentDir: DirState;
+  currentLabels: LabelsState;
+  currentReports: ReportsState;
+}
+
+export interface MigrationFailure {
+  id: string;
+  label: string;
+  error: string;
+}
+
+export interface MigrationRunResult {
+  blocklistUpdated: boolean;
+  blocklistError?: string;
+  dirOk: number;
+  dirFailed: MigrationFailure[];
+  labelsOk: number;
+  labelsFailed: MigrationFailure[];
+  reportsOk: number;
+  reportsFailed: MigrationFailure[];
+}
+
+/** Read the legacy global contracts and plan what can be copied into the hardened contracts. */
+export async function scanLegacyMigration(onStep: (msg: string) => void = () => {}): Promise<LegacyMigrationScan> {
+  onStep("Loading current contracts…");
+  const currentDir = await loadDirectory();
+  const currentLabels = await loadLabelsState();
+  const currentReports = await loadReports();
+  const releaseCodeHash = (await codeOf(releaseWasm)).codeHash;
+  const collectionCodeHash = (await codeOf(collectionWasm)).codeHash;
+
+  onStep(`Reading legacy directory (${LEGACY_DIRECTORY_ID.slice(0, 8)}…)…`);
+  const legacyDir = await getJsonOptional<LegacyDirState>(LEGACY_DIRECTORY_ID);
+  onStep(`Reading legacy labels (${LEGACY_LABELS_ID.slice(0, 8)}…)…`);
+  const legacyLabels = await getJsonOptional<LegacyLabelsState>(LEGACY_LABELS_ID);
+  onStep(`Reading legacy reports (${LEGACY_REPORTS_ID.slice(0, 8)}…)…`);
+  const legacyReports = await getJsonOptional<LegacyReportsState>(LEGACY_REPORTS_ID);
+
+  const now = Date.now();
+  return {
+    found: { directory: !!legacyDir, labels: !!legacyLabels, reports: !!legacyReports },
+    directory: planDirectoryMigration(legacyDir, currentDir, releaseCodeHash, now),
+    labels: planLabelsMigration(legacyLabels, currentLabels, collectionCodeHash, now),
+    reports: planReportsMigration(legacyReports, currentReports, now),
+    currentDir,
+    currentLabels,
+    currentReports,
+  };
+}
+
+/** Execute a previously scanned migration, submitting each valid entry/claim/report one by one. */
+export async function runLegacyMigration(
+  scan: LegacyMigrationScan,
+  adminSecretHexOrEmpty: string,
+  onStep: (msg: string) => void = () => {},
+): Promise<MigrationRunResult> {
+  const result: MigrationRunResult = {
+    blocklistUpdated: false,
+    dirOk: 0,
+    dirFailed: [],
+    labelsOk: 0,
+    labelsFailed: [],
+    reportsOk: 0,
+    reportsFailed: [],
+  };
+
+  if (scan.directory.missingBlocked.length > 0) {
+    onStep(`Updating blocklist with ${scan.directory.missingBlocked.length} legacy ID(s)…`);
+    try {
+      const merged = [...new Set([...(scan.currentDir.blocked.list ?? []), ...scan.directory.missingBlocked])];
+      await blockReleases(adminSecretHexOrEmpty, merged, scan.currentDir.blocked.owners ?? []);
+      result.blocklistUpdated = true;
+    } catch (e) {
+      result.blocklistError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  if (scan.directory.eligible.length > 0) {
+    const targetDir = await directoryId();
+    for (let i = 0; i < scan.directory.eligible.length; i++) {
+      const item = scan.directory.eligible[i];
+      onStep(`Migrating release ${i + 1}/${scan.directory.eligible.length}: ${item.entry.title}…`);
+      try {
+        await withLabeledTimeout(
+          retrying(() => sendDelta(targetDir, { entries: { [item.id]: item.entry } })),
+          25_000,
+          `migrate release ${item.id}`,
+        );
+        result.dirOk++;
+      } catch (e) {
+        result.dirFailed.push({
+          id: item.id,
+          label: `${item.entry.title} — ${item.entry.artist}`,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    }
+  }
+
+  if (scan.labels.eligible.length > 0) {
+    const targetLabels = await labelsId();
+    for (let i = 0; i < scan.labels.eligible.length; i++) {
+      const item = scan.labels.eligible[i];
+      onStep(`Migrating label ${i + 1}/${scan.labels.eligible.length}: ${item.claim.name}…`);
+      try {
+        await withLabeledTimeout(
+          retrying(() => sendDelta(targetLabels, { names: { [item.key]: item.claim } })),
+          25_000,
+          `migrate label ${item.key}`,
+        );
+        result.labelsOk++;
+      } catch (e) {
+        result.labelsFailed.push({
+          id: item.key,
+          label: item.claim.name,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    }
+  }
+
+  if (scan.reports.eligible.length > 0) {
+    const targetReports = await reportsId();
+    for (let i = 0; i < scan.reports.eligible.length; i++) {
+      const item = scan.reports.eligible[i];
+      onStep(`Migrating report ${i + 1}/${scan.reports.eligible.length}…`);
+      try {
+        await withLabeledTimeout(
+          retrying(() => sendDelta(targetReports, { reports: { [item.key]: item.report } })),
+          25_000,
+          `migrate report ${item.key}`,
+        );
+        result.reportsOk++;
+      } catch (e) {
+        result.reportsFailed.push({
+          id: item.key,
+          label: `${item.report.kind} on ${item.report.target}`,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    }
+  }
+
+  return result;
 }
 
 export const fmtTime = (ms: number) => {
