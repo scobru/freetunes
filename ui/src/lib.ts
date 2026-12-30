@@ -992,6 +992,8 @@ export class Streamer {
     const gen = ++this.gen;
     const a = this.audio;
     a.pause();
+    a.removeAttribute("src");
+    a.load(); // still inside the tap: iOS then lets this element play once the audio has arrived
     const canStream = "MediaSource" in window && MediaSource.isTypeSupported("audio/mpeg");
     if (canStream) {
       try { await this.stream(gen, chunks, onProgress, fecMeta); return; }
@@ -1004,7 +1006,12 @@ export class Streamer {
       onProgress(i + 1, dataChunks.length);
     }
     a.src = URL.createObjectURL(new Blob(parts as BlobPart[], { type: "audio/mpeg" }));
-    await a.play().catch(() => {});
+    await this.begin();
+  }
+
+  /** Start playback. If the browser refuses (no tap yet), show the player as paused so that Play works. */
+  private begin() {
+    return this.audio.play().catch(() => { if (this.audio.paused) this.audio.dispatchEvent(new Event("pause")); });
   }
 
   private async stream(gen: number, chunks: ChunkRef[], onProgress: (done: number, total: number) => void, fecMeta?: any) {
@@ -1021,7 +1028,7 @@ export class Streamer {
       const done = once(sb, "updateend");
       sb.appendBuffer(data as BufferSource);
       await done;
-      if (i === 0) await a.play().catch(() => {}); // blocked autoplay: the user presses play
+      if (i === 0) await this.begin();
       onProgress(i + 1, dataChunks.length);
     }
     if (gen === this.gen && ms.readyState === "open") ms.endOfStream();
