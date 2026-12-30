@@ -45,7 +45,7 @@ function route() {
   const q = new URLSearchParams(location.search);
   if (q.has("viso") || q.has("whoiam")) return signInCallback(q);
   const here = h === "#/publish" ? "publish" : h === "#/create" ? "create" : h === "#/identity" ? "identity" : h === "#/artists" ? "artists" : h === "#/library" ? "library" : h === "#/labels" ? "labels" : h.startsWith("#/radio") ? "radio" : h === "" || h === "#/" ? "explore" : "";
-  document.querySelectorAll<HTMLElement>("[data-nav]").forEach((a) => a.toggleAttribute("aria-current", a.dataset.nav === here));
+  document.querySelectorAll<HTMLElement>("[data-nav]").forEach((a) => a.dataset.nav === here ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   window.scrollTo(0, 0);
 
   if (h === "#/publish") return publishPage();
@@ -1816,15 +1816,7 @@ async function releasePage(instance: string, params: string, track = -1) {
 
   // Copy share link button
   const copyBtn = $<HTMLButtonElement>("#copy-btn");
-  if (copyBtn) {
-    copyBtn.onclick = () => {
-      const shareVal = $<HTMLInputElement>("#share").value;
-      void navigator.clipboard.writeText(shareVal).then(() => {
-        copyBtn.textContent = "Copied!";
-        setTimeout(() => (copyBtn.textContent = "Copy"), 2000);
-      });
-    };
-  }
+  copyBtn.onclick = () => copyText($<HTMLInputElement>("#share").value, copyBtn);
 
   if (track >= 0 && rows[track]) {
     rows[track].classList.add("on");
